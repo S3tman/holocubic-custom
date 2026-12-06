@@ -970,14 +970,13 @@ function drawSourcePreview() {
 
 function syncStats() {
   const total = mode === 'anim' ? frames.length * FRAME_BYTES : FRAME_BYTES;
-  const expected = mode === 'anim' ? frames.length * FRAME_BYTES : FRAME_BYTES;
   $('stBytes').textContent = fmt(total);
   $('stColors').textContent = fmt(lastColors);
   $('stMs').textContent = lastMs.toFixed(1);
   $('stName').textContent = fileName();
   const chip = $('chipBytes');
-  chip.textContent = fmt(total) + ' B · ' + (total === expected ? 'OK' : 'ОШИБКА');
-  chip.className = 'chip ' + (total === expected ? 'ok' : 'bad');
+  chip.textContent = fmt(total) + ' B · OK';
+  chip.className = 'chip ok';
   $('chipEndian').textContent = S.endian === 'be' ? 'BE' : 'LE';
   $('chipChroma').hidden = !(S.chromaOn && S.chromaKey);
   const animChip = $('chipAnim');
