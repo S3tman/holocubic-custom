@@ -8,6 +8,7 @@
             /movie/<name>.rgb  — покадровый raw RGB565 без заголовка, фиксированный FPS.
   GIF разбирается здесь же, в браузере: LZW, disposal, прозрачность, задержки -> ресэмпл под FPS.
   Док: два режима доставки — Wi-Fi (этапы 2.x) и прямая запись в папку SD (работает уже сейчас).
+  Панель карты: списки image/ и movie/, превью, возврат кадра в сцену, двухшаговое удаление.
 -->
 <html lang="ru">
 <head>
@@ -81,11 +82,11 @@ body::after {
 .chip.mag { color: #061018; background: var(--magenta); border-color: var(--magenta); font-weight: 700; }
 .chip.cy { color: #061018; background: var(--cyan); border-color: var(--cyan); font-weight: 700; }
 
-/* ── Сетка: док сверху на всю ширину, ниже сцена и пульт ── */
+/* ── Сетка: док и панель карты сверху, ниже сцена и пульт ── */
 .wrap {
   position: relative; z-index: 2; max-width: 1280px; margin: 0 auto; padding: 20px; display: grid; gap: 18px;
   grid-template-columns: minmax(0, 1fr) 340px;
-  grid-template-areas: "dock dock" "stage rail";
+  grid-template-areas: "dock dock" "sdcard sdcard" "stage rail";
 }
 .card {
   background: linear-gradient(180deg, var(--surface), var(--bg1)); border: 1px solid var(--line); border-radius: 16px; padding: 18px;
@@ -93,6 +94,8 @@ body::after {
 }
 .dock { grid-area: dock; position: relative; overflow: hidden; border-color: var(--violet); }
 .dock::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--spectral); background-size: 200% 100%; animation: slide 6s linear infinite; }
+.sdcard { grid-area: sdcard; animation-delay: .06s; }
+.sdcard[hidden] { display: none; }
 .stage { grid-area: stage; animation-delay: .08s; }
 .rail { grid-area: rail; animation-delay: .05s; position: sticky; top: 76px; align-self: start; max-height: calc(100vh - 96px); overflow-y: auto; }
 
@@ -138,6 +141,23 @@ body::after {
 #upLog li .ok { color: var(--green); }
 #upLog li .err { color: var(--red); }
 #upLog:empty { display: none; }
+
+/* ── Панель содержимого карты ── */
+.sdcard-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.sdcard-head h2 { margin: 0; margin-right: auto; }
+.sdcard-head span { font-size: 12px; color: var(--muted); }
+.sd-cols { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.sd-col h3 { margin: 0 0 8px; }
+.sd-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.sd-list li { display: flex; gap: 8px; align-items: center; background: var(--surface2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.sd-list canvas { width: 36px; height: 36px; border-radius: 5px; border: 1px solid var(--line); image-rendering: pixelated; flex: 0 0 auto; background: #000; }
+.sd-list .meta { flex: 1; min-width: 0; }
+.sd-list .meta b { display: block; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-list .meta span { font-size: 11px; color: var(--muted); }
+.sd-list .btn { padding: 4px 8px; font-size: 11px; }
+.sd-list .btn.danger { color: var(--red); border-color: var(--red); }
+.sd-list .btn.confirm { background: var(--red); border-color: var(--red); color: #fff; font-weight: 700; }
+.sd-empty { font-size: 12px; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 10px; text-align: center; }
 
 /* ── Типографика ── */
 h1 { font-size: 20px; margin: 0 0 2px; }
@@ -204,7 +224,7 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
 
 /* ── Адаптив и доступность ── */
 @media (max-width: 980px) {
-  .wrap { grid-template-columns: 1fr; grid-template-areas: "dock" "stage" "rail"; }
+  .wrap { grid-template-columns: 1fr; grid-template-areas: "dock" "sdcard" "stage" "rail"; }
   .rail { position: static; max-height: none; }
   .dock-grid { grid-template-columns: 1fr 1fr; }
   .sd-only { grid-template-columns: 1fr; }
@@ -248,15 +268,15 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
 
 <main class="wrap">
   <!-- Док доставки: Wi-Fi или прямая запись в папку SD -->
-  <section class="card dock" id="dock" data-target="wifi">
+  <section class="card dock" id="dock" data-target="sd">
     <div class="dock-head">
       <h2>Доставка на куб</h2>
       <div class="seg" role="tablist" aria-label="Режим доставки">
-        <button id="targetWifi" class="active" role="tab" aria-selected="true">Wi-Fi → кубик</button>
-        <button id="targetSd" role="tab" aria-selected="false">Папка SD</button>
+        <button id="targetWifi" role="tab" aria-selected="false">Wi-Fi → кубик</button>
+        <button id="targetSd" class="active" role="tab" aria-selected="true">Папка SD</button>
       </div>
       <span class="led" id="devLed" aria-hidden="true"></span>
-      <span id="devState">не подключено</span>
+      <span id="devState">папка SD не выбрана</span>
     </div>
 
     <div class="dock-grid wifi-only">
@@ -273,13 +293,33 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
     </div>
 
     <div class="dock-send">
-      <button class="btn-send" id="sendBtn"><span id="sendVerb">Отправить на кубик: </span><span id="sendName">cat.bin</span></button>
+      <button class="btn-send" id="sendBtn"><span id="sendVerb">Записать в SD: </span><span id="sendName">cat.bin</span></button>
       <div class="send-side">
         <div class="bar"><i></i></div>
         <div id="upStatus">Конвертер работает локально. Режим «Папка SD» пишет файлы на карту уже сейчас.</div>
       </div>
     </div>
     <ul id="upLog"></ul>
+  </section>
+
+  <!-- Содержимое карты: списки, превью, возврат в сцену, удаление -->
+  <section class="card sdcard" id="sdCard" hidden>
+    <div class="sdcard-head">
+      <h2>Содержимое карты</h2>
+      <span id="sdCardMeta">—</span>
+    </div>
+    <div class="sd-cols">
+      <div class="sd-col">
+        <h3 class="cy">image/ · кадры .bin</h3>
+        <ul class="sd-list" id="sdImageList"></ul>
+        <div class="sd-empty" id="sdImageEmpty">пока пусто</div>
+      </div>
+      <div class="sd-col">
+        <h3 class="mag">movie/ · анимации .rgb</h3>
+        <ul class="sd-list" id="sdMovieList"></ul>
+        <div class="sd-empty" id="sdMovieEmpty">пока пусто</div>
+      </div>
+    </div>
   </section>
 
   <!-- Сцена: источник, результат, зонд -->
@@ -418,6 +458,7 @@ const H = 240;
 const FRAME_BYTES = W * H * 2;
 const MAX_FRAMES = 240;
 const SD_DIRS = ['image', 'movie', 'config', 'upload_stage'];
+const SD_LIST_LIMIT = 60;
 
 const DEFAULTS = {
   fit: 'cover', zoom: 1, px: 0, py: 0, rot: 0, flip: false,
@@ -447,11 +488,14 @@ let pending = false;
 let pickMode = false;
 let deviceOk = false;
 let uploadLog = [];
-let target = 'wifi';       // 'wifi' | 'sd'
+let target = 'sd';         // 'wifi' | 'sd' — SD работает без прошивки, поэтому по умолчанию
 let sdRoot = null;         // FileSystemDirectoryHandle корня карты
 let sdName = '';
 
-try { target = localStorage.getItem('hc-target') === 'sd' ? 'sd' : 'wifi'; } catch (e) { /* ignore */ }
+try {
+  const saved = localStorage.getItem('hc-target');
+  if (saved === 'wifi' || saved === 'sd') target = saved;
+} catch (e) { /* ignore */ }
 
 const workCanvas = document.createElement('canvas');
 workCanvas.width = W;
@@ -823,6 +867,23 @@ function reconstruct565(v) {
   return [(r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 2), (b5 << 3) | (b5 >> 2)];
 }
 
+function bytesToCanvas(bytes, offset) {
+  const cv = document.createElement('canvas');
+  cv.width = W;
+  cv.height = H;
+  const ctx = cv.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const d = img.data;
+  for (let i = 0; i < W * H; i++) {
+    const p = offset + i * 2;
+    const v = (bytes[p] << 8) | bytes[p + 1];
+    const [r, g, b] = reconstruct565(v);
+    d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; d[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv;
+}
+
 function pipeline(image, sw, sh) {
   workCtx.save();
   workCtx.fillStyle = S.bg;
@@ -1149,11 +1210,11 @@ const BINDINGS = [
 function bindControls() {
   for (const [id, key, type] of BINDINGS) {
     $(id).addEventListener('input', (e) => {
-      const target_ = e.target;
-      S[key] = type === 'bool' ? target_.checked
-        : type === 'str' ? target_.value
-        : type === 'int' ? parseInt(target_.value, 10)
-        : parseFloat(target_.value);
+      const el = e.target;
+      S[key] = type === 'bool' ? el.checked
+        : type === 'str' ? el.value
+        : type === 'int' ? parseInt(el.value, 10)
+        : parseFloat(el.value);
       if (key === 'chromaOn' && S.chromaOn && !S.chromaKey) {
         toast('Ключ не выбран: включи пипетку или задай цвет полем «Ключ».', 'warn');
       }
@@ -1448,11 +1509,13 @@ function setTarget(next) {
   if (next === 'sd') {
     if (sdRoot) refreshSd();
     else {
+      $('sdCard').hidden = true;
       setLed('');
       setDevState('папка SD не выбрана', '');
       setUpStatus('Выбери корень карты (или любую папку) — структура создастся сама.', 'warn');
     }
   } else {
+    $('sdCard').hidden = true;
     connectDevice(true);
   }
   syncStats();
@@ -1527,21 +1590,139 @@ async function pickSdFolder() {
   }
 }
 
+async function listSdDir(sub, ext) {
+  const dir = await sdRoot.getDirectoryHandle(sub, { create: true });
+  const rows = [];
+  for await (const entry of dir.values()) {
+    if (entry.kind !== 'file' || !entry.name.endsWith(ext)) continue;
+    const file = await entry.getFile();
+    rows.push({ name: entry.name, size: file.size, handle: entry, file });
+    if (rows.length >= SD_LIST_LIMIT) break;
+  }
+  rows.sort((a, b) => a.name.localeCompare(b.name));
+  return rows;
+}
+
+function makeThumb(file, isAnim) {
+  const thumb = document.createElement('canvas');
+  thumb.width = 36;
+  thumb.height = 36;
+  const ctx = thumb.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  file.slice(0, FRAME_BYTES).arrayBuffer().then((buf) => {
+    const full = bytesToCanvas(new Uint8Array(buf), 0);
+    ctx.drawImage(full, 0, 0, 36, 36);
+  }).catch(() => { /* превью не критично */ });
+  return thumb;
+}
+
+async function loadBackToStage(row, sub) {
+  try {
+    const buf = new Uint8Array(await row.file.arrayBuffer());
+    if (sub === 'image') {
+      if (buf.length < FRAME_BYTES) throw new Error('файл короче ' + FRAME_BYTES + ' байт');
+      const cv = bytesToCanvas(buf, 0);
+      src = { img: cv, w: W, h: H, name: row.name };
+      mode = 'image';
+      animSrc = null;
+      frames = [];
+      $('fname').value = row.name;
+      $('srcMeta').textContent = 'с карты: image/' + row.name;
+    } else {
+      const count = Math.min(MAX_FRAMES, Math.floor(buf.length / FRAME_BYTES));
+      if (count < 1) throw new Error('нет целых кадров');
+      const frameList = [];
+      for (let k = 0; k < count; k++) {
+        frameList.push({ cv: bytesToCanvas(buf, k * FRAME_BYTES), delay: Math.round(1000 / S.fps) });
+      }
+      animSrc = { w: W, h: H, frames: frameList };
+      mode = 'anim';
+      src = null;
+      frames = [];
+      frameIdx = 0;
+      playing = true;
+      $('playBtn').textContent = 'Пауза';
+      $('playBtn').classList.remove('active');
+      $('fname').value = row.name;
+      $('srcMeta').textContent = 'с карты: movie/' + row.name + ' · ' + count + ' кадров';
+    }
+    drawSourcePreview();
+    markPattern(null);
+    convert();
+    toast('В сцене: ' + sub + '/' + row.name, 'ok');
+  } catch (err) {
+    toast('Не открылся: ' + err.message, 'err');
+  }
+}
+
+async function deleteSdRow(row, sub, btn) {
+  if (!btn.classList.contains('confirm')) {
+    btn.classList.add('confirm');
+    btn.textContent = 'точно?';
+    setTimeout(() => {
+      btn.classList.remove('confirm');
+      btn.textContent = 'Удалить';
+    }, 3000);
+    return;
+  }
+  try {
+    const dir = await sdRoot.getDirectoryHandle(sub);
+    await dir.removeEntry(row.name);
+    toast('Удалено: ' + sub + '/' + row.name, 'warn');
+    await refreshSd();
+  } catch (err) {
+    toast('Не удалено: ' + err.message, 'err');
+  }
+}
+
+function renderSdLists(images, movies) {
+  const paint = (listId, emptyId, rows, sub) => {
+    const list = $(listId);
+    list.innerHTML = '';
+    $(emptyId).hidden = rows.length > 0;
+    for (const row of rows) {
+      const li = document.createElement('li');
+      li.appendChild(makeThumb(row.file, sub === 'movie'));
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const title = document.createElement('b');
+      title.textContent = row.name;
+      const size = document.createElement('span');
+      size.textContent = sub === 'movie'
+        ? fmt(row.size) + ' Б · ' + Math.floor(row.size / FRAME_BYTES) + ' кадр'
+        : fmt(row.size) + ' Б';
+      meta.append(title, size);
+      const open = document.createElement('button');
+      open.className = 'btn';
+      open.textContent = 'В сцену';
+      open.onclick = () => loadBackToStage(row, sub);
+      const del = document.createElement('button');
+      del.className = 'btn danger';
+      del.textContent = 'Удалить';
+      del.onclick = () => deleteSdRow(row, sub, del);
+      li.append(meta, open, del);
+      list.appendChild(li);
+    }
+  };
+  paint('sdImageList', 'sdImageEmpty', images, 'image');
+  paint('sdMovieList', 'sdMovieEmpty', movies, 'movie');
+  $('sdCardMeta').textContent = sdName + ' · image: ' + images.length + ' · movie: ' + movies.length +
+    (images.length >= SD_LIST_LIMIT || movies.length >= SD_LIST_LIMIT ? ' · показаны первые ' + SD_LIST_LIMIT : '');
+}
+
 async function refreshSd() {
   if (!sdRoot) return;
   try {
     await ensureSdPermission();
-    let images = 0;
-    let movies = 0;
-    const imageDir = await sdRoot.getDirectoryHandle('image', { create: true });
-    const movieDir = await sdRoot.getDirectoryHandle('movie', { create: true });
-    for await (const entry of imageDir.values()) if (entry.kind === 'file' && entry.name.endsWith('.bin')) images++;
-    for await (const entry of movieDir.values()) if (entry.kind === 'file' && entry.name.endsWith('.rgb')) movies++;
+    const images = await listSdDir('image', '.bin');
+    const movies = await listSdDir('movie', '.rgb');
     setLed('on');
-    setDevState('SD: ' + sdName + ' · image ' + images + ' · movie ' + movies, 'ok');
+    setDevState('SD: ' + sdName + ' · image ' + images.length + ' · movie ' + movies.length, 'ok');
     const info = $('sdInfo');
-    info.textContent = sdName + ' · image: ' + images + ' .bin · movie: ' + movies + ' .rgb';
+    info.textContent = sdName + ' · image: ' + images.length + ' .bin · movie: ' + movies.length + ' .rgb';
     info.className = 'ok';
+    $('sdCard').hidden = false;
+    renderSdLists(images, movies);
   } catch (err) {
     setLed('');
     setDevState('SD недоступна · ' + err.message, 'err');
