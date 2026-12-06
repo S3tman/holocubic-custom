@@ -7,7 +7,7 @@
   Форматы:  /image/<name>.bin  — один кадр, 115 200 байт, BIG-endian (прошивка swapBytes=true).
             /movie/<name>.rgb  — покадровый raw RGB565 без заголовка, фиксированный FPS.
   GIF разбирается здесь же, в браузере: LZW, disposal, прозрачность, задержки -> ресэмпл под FPS.
-  Верхний док: подключение к кубику и отправка — главное действие страницы.
+  Док: два режима доставки — Wi-Fi (этапы 2.x) и прямая запись в папку SD (работает уже сейчас).
 -->
 <html lang="ru">
 <head>
@@ -98,7 +98,10 @@ body::after {
 
 /* ── Док устройства: подключение + отправка на видном месте ── */
 .dock-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-.dock-head h2 { margin: 0; margin-right: auto; }
+.dock-head h2 { margin: 0; }
+.seg { display: flex; gap: 4px; background: var(--surface2); border: 1px solid var(--line); border-radius: 999px; padding: 3px; margin-right: auto; }
+.seg button { font: inherit; font-size: 12px; font-weight: 600; color: var(--muted); background: transparent; border: none; border-radius: 999px; padding: 6px 14px; cursor: pointer; transition: color .15s, background .15s; }
+.seg button.active { color: #061018; background: var(--spectral); }
 .led { width: 12px; height: 12px; border-radius: 50%; background: var(--red); flex: 0 0 auto; }
 .led.on { background: var(--green); animation: led 1.6s ease-out infinite; }
 .led.busy { background: var(--amber); }
@@ -108,6 +111,11 @@ body::after {
 .dock-grid { display: grid; gap: 10px; grid-template-columns: minmax(180px, 2fr) minmax(110px, 1fr) minmax(110px, 1fr) auto; align-items: end; }
 .dock-grid .ctl { margin: 0; }
 .dock-grid .btn { height: 38px; }
+.sd-only { display: none; grid-template-columns: auto minmax(160px, 1fr) auto; align-items: center; }
+.dock[data-target="sd"] .sd-only { display: grid; }
+.dock[data-target="sd"] .wifi-only { display: none; }
+#sdInfo { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sdInfo.ok { color: var(--green); }
 .dock-send { display: grid; gap: 10px; grid-template-columns: minmax(220px, 1fr) minmax(160px, 1fr); align-items: center; margin-top: 14px; }
 .btn-send {
   font: inherit; font-size: 15px; font-weight: 700; letter-spacing: .03em; color: #061018;
@@ -199,6 +207,7 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
   .wrap { grid-template-columns: 1fr; grid-template-areas: "dock" "stage" "rail"; }
   .rail { position: static; max-height: none; }
   .dock-grid { grid-template-columns: 1fr 1fr; }
+  .sd-only { grid-template-columns: 1fr; }
   .dock-send { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -238,24 +247,36 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
 </header>
 
 <main class="wrap">
-  <!-- Док устройства: главное действие — подключить и отправить -->
-  <section class="card dock" id="dock">
+  <!-- Док доставки: Wi-Fi или прямая запись в папку SD -->
+  <section class="card dock" id="dock" data-target="wifi">
     <div class="dock-head">
-      <h2>Кубик на связи</h2>
+      <h2>Доставка на куб</h2>
+      <div class="seg" role="tablist" aria-label="Режим доставки">
+        <button id="targetWifi" class="active" role="tab" aria-selected="true">Wi-Fi → кубик</button>
+        <button id="targetSd" role="tab" aria-selected="false">Папка SD</button>
+      </div>
       <span class="led" id="devLed" aria-hidden="true"></span>
       <span id="devState">не подключено</span>
     </div>
-    <div class="dock-grid">
+
+    <div class="dock-grid wifi-only">
       <label class="ctl"><span>Адрес устройства</span><input type="url" id="endpoint" value="http://192.168.1.151" spellcheck="false"></label>
       <label class="ctl"><span>Логин</span><input type="text" id="user" value="admin" spellcheck="false"></label>
       <label class="ctl"><span>Пароль</span><input type="password" id="pass" value=""></label>
       <button class="btn" id="connectBtn">Подключить</button>
     </div>
+
+    <div class="dock-grid sd-only">
+      <button class="btn" id="pickSdBtn">Выбрать папку SD…</button>
+      <span id="sdInfo">папка не выбрана · структура image/ movie/ config/ upload_stage/ создастся сама</span>
+      <button class="btn" id="sdRefreshBtn">Обновить</button>
+    </div>
+
     <div class="dock-send">
-      <button class="btn-send" id="sendBtn">Отправить на кубик: <span id="sendName">cat.bin</span></button>
+      <button class="btn-send" id="sendBtn"><span id="sendVerb">Отправить на кубик: </span><span id="sendName">cat.bin</span></button>
       <div class="send-side">
         <div class="bar"><i></i></div>
-        <div id="upStatus">Конвертер работает локально. Отправка станет живой после этапов 2.1–2.3 прошивки.</div>
+        <div id="upStatus">Конвертер работает локально. Режим «Папка SD» пишет файлы на карту уже сейчас.</div>
       </div>
     </div>
     <ul id="upLog"></ul>
@@ -396,6 +417,7 @@ const W = 240;
 const H = 240;
 const FRAME_BYTES = W * H * 2;
 const MAX_FRAMES = 240;
+const SD_DIRS = ['image', 'movie', 'config', 'upload_stage'];
 
 const DEFAULTS = {
   fit: 'cover', zoom: 1, px: 0, py: 0, rot: 0, flip: false,
@@ -425,6 +447,11 @@ let pending = false;
 let pickMode = false;
 let deviceOk = false;
 let uploadLog = [];
+let target = 'wifi';       // 'wifi' | 'sd'
+let sdRoot = null;         // FileSystemDirectoryHandle корня карты
+let sdName = '';
+
+try { target = localStorage.getItem('hc-target') === 'sd' ? 'sd' : 'wifi'; } catch (e) { /* ignore */ }
 
 const workCanvas = document.createElement('canvas');
 workCanvas.width = W;
@@ -988,6 +1015,7 @@ function syncStats() {
   $('stMs').textContent = lastMs.toFixed(1);
   $('stName').textContent = fileName();
   $('sendName').textContent = fileName();
+  $('sendVerb').textContent = target === 'sd' ? 'Записать в SD: ' : 'Отправить на кубик: ';
   const chip = $('chipBytes');
   chip.textContent = fmt(total) + ' B · OK';
   chip.className = 'chip ok';
@@ -1121,11 +1149,11 @@ const BINDINGS = [
 function bindControls() {
   for (const [id, key, type] of BINDINGS) {
     $(id).addEventListener('input', (e) => {
-      const target = e.target;
-      S[key] = type === 'bool' ? target.checked
-        : type === 'str' ? target.value
-        : type === 'int' ? parseInt(target.value, 10)
-        : parseFloat(target.value);
+      const target_ = e.target;
+      S[key] = type === 'bool' ? target_.checked
+        : type === 'str' ? target_.value
+        : type === 'int' ? parseInt(target_.value, 10)
+        : parseFloat(target_.value);
       if (key === 'chromaOn' && S.chromaOn && !S.chromaKey) {
         toast('Ключ не выбран: включи пипетку или задай цвет полем «Ключ».', 'warn');
       }
@@ -1356,7 +1384,7 @@ function bindDropZone() {
   });
 }
 
-/* ═══ 10. Док устройства: подключение, отправка, журнал ═══ */
+/* ═══ 10. Док доставки: Wi-Fi, папка SD, журнал ═══ */
 function authHeader() {
   return 'Basic ' + btoa($('user').value + ':' + $('pass').value);
 }
@@ -1394,7 +1422,7 @@ function renderUploadLog() {
     const name = document.createElement('b');
     name.textContent = entry.name;
     const meta = document.createElement('span');
-    meta.textContent = fmt(entry.size) + ' Б · ' + entry.time;
+    meta.textContent = fmt(entry.size) + ' Б · ' + entry.where + ' · ' + entry.time;
     const state = document.createElement('span');
     state.className = entry.ok ? 'ok' : 'err';
     state.textContent = entry.ok ? 'доставлено' : 'ошибка';
@@ -1403,10 +1431,31 @@ function renderUploadLog() {
   }
 }
 
-function logUpload(name, size, ok) {
-  uploadLog.unshift({ name, size, ok, time: new Date().toLocaleTimeString('ru-RU') });
+function logUpload(name, size, ok, where) {
+  uploadLog.unshift({ name, size, ok, where, time: new Date().toLocaleTimeString('ru-RU') });
   uploadLog = uploadLog.slice(0, 5);
   renderUploadLog();
+}
+
+function setTarget(next) {
+  target = next;
+  try { localStorage.setItem('hc-target', next); } catch (e) { /* ignore */ }
+  $('dock').dataset.target = next;
+  $('targetWifi').classList.toggle('active', next === 'wifi');
+  $('targetSd').classList.toggle('active', next === 'sd');
+  $('targetWifi').setAttribute('aria-selected', String(next === 'wifi'));
+  $('targetSd').setAttribute('aria-selected', String(next === 'sd'));
+  if (next === 'sd') {
+    if (sdRoot) refreshSd();
+    else {
+      setLed('');
+      setDevState('папка SD не выбрана', '');
+      setUpStatus('Выбери корень карты (или любую папку) — структура создастся сама.', 'warn');
+    }
+  } else {
+    connectDevice(true);
+  }
+  syncStats();
 }
 
 function connectDevice(silent) {
@@ -1440,15 +1489,104 @@ function connectDevice(silent) {
       setDevState('не на связи · ' + why, 'err');
       setProgress(0);
       if (!silent) {
-        setUpStatus('Кубик не отвечает (' + why + '). Веб-сервер появится на этапах 2.1–2.3; конвертация и скачивание работают уже сейчас.', 'warn');
+        setUpStatus('Кубик не отвечает (' + why + '). Веб-сервер появится на этапах 2.1–2.3; пока используй режим «Папка SD».', 'warn');
       } else {
-        setUpStatus('Автоподключение не удалось (' + why + '). Нажми «Подключить», когда кубик будет в сети.', 'warn');
+        setUpStatus('Автоподключение не удалось (' + why + '). Режим «Папка SD» работает без кубика.', 'warn');
       }
     });
 }
 
-function sendCurrent() {
-  if (!currentBlob) { toast('Сначала выбери кадр.', 'err'); return; }
+async function ensureSdPermission() {
+  if (!sdRoot) throw new Error('папка не выбрана');
+  if (typeof sdRoot.queryPermission === 'function') {
+    let perm = await sdRoot.queryPermission({ mode: 'readwrite' });
+    if (perm !== 'granted' && typeof sdRoot.requestPermission === 'function') {
+      perm = await sdRoot.requestPermission({ mode: 'readwrite' });
+    }
+    if (perm !== 'granted') throw new Error('нет доступа на запись');
+  }
+}
+
+async function pickSdFolder() {
+  if (typeof window.showDirectoryPicker !== 'function') {
+    toast('Браузер без File System Access. Открой страницу в Chrome/Edge или используй скачивание.', 'err');
+    return;
+  }
+  try {
+    sdRoot = await window.showDirectoryPicker({ mode: 'readwrite' });
+    sdName = sdRoot.name;
+    for (const dir of SD_DIRS) await sdRoot.getDirectoryHandle(dir, { create: true });
+    await refreshSd();
+    setUpStatus('Папка SD готова: ' + SD_DIRS.join('/ ') + '/ созданы.', 'ok');
+    toast('Папка SD выбрана: ' + sdName, 'ok');
+  } catch (err) {
+    if (err && err.name !== 'AbortError') {
+      setDevState('ошибка папки · ' + err.message, 'err');
+      toast('Не удалось открыть папку: ' + err.message, 'err');
+    }
+  }
+}
+
+async function refreshSd() {
+  if (!sdRoot) return;
+  try {
+    await ensureSdPermission();
+    let images = 0;
+    let movies = 0;
+    const imageDir = await sdRoot.getDirectoryHandle('image', { create: true });
+    const movieDir = await sdRoot.getDirectoryHandle('movie', { create: true });
+    for await (const entry of imageDir.values()) if (entry.kind === 'file' && entry.name.endsWith('.bin')) images++;
+    for await (const entry of movieDir.values()) if (entry.kind === 'file' && entry.name.endsWith('.rgb')) movies++;
+    setLed('on');
+    setDevState('SD: ' + sdName + ' · image ' + images + ' · movie ' + movies, 'ok');
+    const info = $('sdInfo');
+    info.textContent = sdName + ' · image: ' + images + ' .bin · movie: ' + movies + ' .rgb';
+    info.className = 'ok';
+  } catch (err) {
+    setLed('');
+    setDevState('SD недоступна · ' + err.message, 'err');
+  }
+}
+
+async function writeSd() {
+  const name = fileName();
+  const size = currentBlob.size;
+  const sub = mode === 'anim' ? 'movie' : 'image';
+  const btn = $('sendBtn');
+  btn.disabled = true;
+  setLed('busy');
+  setUpStatus('Пишу ' + sub + '/' + name + '…', '');
+  setProgress(0.3);
+  try {
+    await ensureSdPermission();
+    const dir = await sdRoot.getDirectoryHandle(sub, { create: true });
+    const handle = await dir.getFileHandle(name, { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(currentBlob);
+    await writable.close();
+    setProgress(0.8);
+    const stored = await handle.getFile();
+    if (stored.size !== size) throw new Error('размер после записи ' + stored.size + ' ≠ ' + size);
+    setProgress(1);
+    setLed('on');
+    setDevState('SD: ' + sdName + ' · записан ' + sub + '/' + name, 'ok');
+    setUpStatus('Записано: ' + sub + '/' + name + ' · ' + fmt(size) + ' байт, проверено.', 'ok');
+    logUpload(name, size, true, 'SD');
+    toast('Файл на карте: ' + sub + '/' + name, 'ok');
+    await refreshSd();
+  } catch (err) {
+    setProgress(0);
+    setLed('');
+    setDevState('ошибка записи · ' + err.message, 'err');
+    setUpStatus('Не записано: ' + err.message, 'err');
+    logUpload(name, size, false, 'SD');
+    toast('Ошибка записи: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function sendWifi() {
   const name = fileName();
   const size = currentBlob.size;
   saveDevice();
@@ -1476,18 +1614,18 @@ function sendCurrent() {
       setLed('on');
       setDevState('на связи · последний файл: ' + (path || name), 'ok');
       setUpStatus('Загружено: ' + (path || name), 'ok');
-      logUpload(name, size, true);
+      logUpload(name, size, true, 'Wi-Fi');
       toast('Файл на кубике: ' + (path || name), 'ok');
     } else if (xhr.status === 401) {
       setLed('');
       setDevState('ошибка авторизации', 'err');
       setUpStatus('401 — неверный логин/пароль.', 'err');
-      logUpload(name, size, false);
+      logUpload(name, size, false, 'Wi-Fi');
     } else {
       setLed('');
       setDevState('ошибка загрузки · HTTP ' + xhr.status, 'err');
       setUpStatus('Ошибка загрузки: HTTP ' + xhr.status, 'err');
-      logUpload(name, size, false);
+      logUpload(name, size, false, 'Wi-Fi');
     }
   };
   xhr.onerror = () => {
@@ -1496,8 +1634,8 @@ function sendCurrent() {
     deviceOk = false;
     setLed('');
     setDevState('не на связи', 'err');
-    setUpStatus('Устройство не отвечает (этапы 2.1–2.3 ещё не прошиты). Файл можно скачать кнопками под превью.', 'warn');
-    logUpload(name, size, false);
+    setUpStatus('Устройство не отвечает (этапы 2.1–2.3 ещё не прошиты). Переключись на «Папку SD» или скачай файл.', 'warn');
+    logUpload(name, size, false, 'Wi-Fi');
   };
   xhr.ontimeout = () => {
     btn.disabled = false;
@@ -1505,14 +1643,28 @@ function sendCurrent() {
     setLed('');
     setDevState('таймаут отправки', 'err');
     setUpStatus('Таймаут отправки.', 'err');
-    logUpload(name, size, false);
+    logUpload(name, size, false, 'Wi-Fi');
   };
   xhr.send(currentBlob);
+}
+
+function sendCurrent() {
+  if (!currentBlob) { toast('Сначала выбери кадр.', 'err'); return; }
+  if (target === 'sd') {
+    if (!sdRoot) { toast('Сначала выбери папку SD.', 'warn'); pickSdFolder(); return; }
+    writeSd();
+  } else {
+    sendWifi();
+  }
 }
 
 function bindDevice() {
   $('connectBtn').onclick = () => connectDevice(false);
   $('sendBtn').onclick = sendCurrent;
+  $('targetWifi').onclick = () => setTarget('wifi');
+  $('targetSd').onclick = () => setTarget('sd');
+  $('pickSdBtn').onclick = pickSdFolder;
+  $('sdRefreshBtn').onclick = refreshSd;
   for (const id of ['endpoint', 'user', 'pass']) {
     $(id).addEventListener('change', saveDevice);
   }
@@ -1567,9 +1719,8 @@ function init() {
   syncInputs();
   convert();
   renderUploadLog();
-  setUpStatus('Конвертер работает локально. Отправка станет живой после этапов 2.1–2.3 прошивки.', '');
+  setTarget(target);
   requestAnimationFrame(playLoop);
-  connectDevice(true);
 }
 
 init();
