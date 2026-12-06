@@ -1,0 +1,50 @@
+Docs/LvglFontTool
+.idea/
+.worktrees/
+AIO_Firmware_PIO/src/app/app_conf.h
+AIO_Firmware_PIO/platformio.ini
+Docs/*
+!Docs/development/
+!Docs/development/**
+!Docs/design/
+!Docs/design/**
+
+# Claude Design handoff bundle (raw download artifact, not source)
+.design-bundle/
+
+# Local-only Claude Code config (per-developer launch.json etc.)
+.claude/
+CLAUDE.local.md
+ SD_Card/movie/Hologram02.mjpeg
+ SD_Card/Hologram 3D-minions.mp4
+ SD_Card/Hologram 3D.mp4
+ SD_Card/movie/Hologram01.mjpeg
+ SD_Card/movie/Hologram 3D-minions_240x240.mjpeg
+ SD_Card/Hologram01.mp4
+ SD_Card/movie/Hologram01_240x240.mjpeg
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+AIO_Tool/.venv/
+AIO_Tool/build/
+AIO_Tool/dist/
+
+# Root release artifacts are uploaded to GitHub Releases, not source control.
+/dist/*.exe
+/dist/HoloCubic_AIO_firmware_*.bin
+# User-specific runtime state (language preference, log file)
+# Catch both AIO_Tool/OutFile/ (when launched from AIO_Tool dir)
+# and root OutFile/ (when launched from repo root)
+AIO_Tool/tool_config.json
+tool_config.json
+AIO_Tool/OutFile/
+OutFile/
+
+# Test harness runtime outputs — actual screenshots + diff overlays,
+# regenerated on every `native_test` run. Baselines live in test/golden/
+# and fixtures in test/fixtures/ (both tracked).
+test/results/
