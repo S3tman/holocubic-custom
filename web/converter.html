@@ -1,24 +1,15 @@
 <!doctype html>
 <!--
-  HoloCubic Custom · браузерный конвертер контента
-  Лицензия: GPL-3.0 · часть проекта HoloCubic Custom (ESP32 DevKit V1 + ST7789 240x240)
-
-  ФОРМАТЫ СВЕРЕНЫ С ПРОШИВКОЙ И ЭТАЛОННЫМИ ФАЙЛАМИ SD_Card:
-    image/*.bin  — LVGL v8 binary: заголовок 4 Б (cf=5 TRUE_COLOR_ALPHA, w<<10, h<<21),
-                   далее на пиксель [RGB565 lo, RGB565 hi, alpha=0xFF]. 240x240 -> 172804 Б.
-    image/*.jpg  — прямой путь TJpgDec (setSwapBytes(true) в picture_init) — гарантированный fallback,
-                   теперь полноценный режим доставки на карту и по Wi-Fi.
-    movie/*.rgb  — покадровый raw RGB565 LITTLE-endian без заголовка (RgbPlayDecoder, DMA, swap=false).
-  GIF разбирается в браузере: LZW, disposal, прозрачность, задержки -> ресэмпл под фиксированный FPS.
-  Док: Wi-Fi (этапы 2.x) или прямая запись в папку SD (работает уже сейчас) + менеджер карты.
+  HoloCubic Custom · загрузка картинок и анимаций на кубик
+  Лицензия: GPL-3.0
+  Весь интерфейс — простым языком. Технические детали спрятаны в блок «Для инженеров».
 -->
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HoloCubic · Конвертер RGB565 + хромакей + GIF</title>
+<title>HoloCubic · картинки на кубик</title>
 <style>
-/* ── Палитра: спектр призмы (cyan/violet/magenta/amber) на холодном космосе ── */
 :root {
   --bg0: #070a14;
   --bg1: #0d1226;
@@ -36,8 +27,6 @@
   --blue: #5aa7ff;
   --spectral: linear-gradient(90deg, var(--cyan), var(--violet), var(--magenta), var(--amber));
 }
-
-/* ── База и скроллбары в языке палитры ── */
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--violet) var(--bg1); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: var(--bg1); }
@@ -46,64 +35,69 @@
 ::selection { background: var(--magenta); color: #061018; }
 :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 html, body { margin: 0; }
-body { font: 15px/1.45 system-ui, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg0); min-height: 100vh; overflow-x: hidden; }
+body { font: 15px/1.5 system-ui, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg0); min-height: 100vh; overflow-x: hidden; }
 body::after {
-  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 1; opacity: .55;
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 1; opacity: .5;
   background: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2"/><feColorMatrix type="saturate" values="0"/></filter><rect width="140" height="140" filter="url(%23n)" opacity="0.05"/></svg>');
 }
-
-/* ── Фон: дрейфующая аврора ── */
 .aurora {
   position: fixed; inset: -20%; z-index: 0; pointer-events: none;
   background:
-    radial-gradient(620px at 15% 10%, rgba(53, 224, 255, .16), transparent 60%),
-    radial-gradient(720px at 85% 18%, rgba(255, 79, 216, .14), transparent 60%),
-    radial-gradient(820px at 50% 92%, rgba(139, 123, 255, .13), transparent 60%);
+    radial-gradient(620px at 15% 10%, rgba(53, 224, 255, .15), transparent 60%),
+    radial-gradient(720px at 85% 18%, rgba(255, 79, 216, .13), transparent 60%),
+    radial-gradient(820px at 50% 92%, rgba(139, 123, 255, .12), transparent 60%);
   animation: drift 26s ease-in-out infinite alternate;
 }
 @keyframes drift { from { transform: translate3d(-2%, -1%, 0) scale(1); } to { transform: translate3d(2%, 2%, 0) scale(1.06); } }
 @keyframes slide { to { background-position: 200% 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-@keyframes flash { 0% { box-shadow: 0 0 0 0 rgba(53, 224, 255, .55); } 100% { box-shadow: 0 0 0 18px rgba(53, 224, 255, 0); } }
+@keyframes flash { 0% { box-shadow: 0 0 0 0 rgba(53, 224, 255, .5); } 100% { box-shadow: 0 0 0 18px rgba(53, 224, 255, 0); } }
 @keyframes led { 0%, 100% { box-shadow: 0 0 0 0 rgba(87, 227, 137, .6); } 50% { box-shadow: 0 0 0 6px rgba(87, 227, 137, 0); } }
 
-/* ── Шапка ── */
 .top {
   position: sticky; top: 0; z-index: 50; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-  padding: 10px 20px; background: rgba(13, 18, 38, .82); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line);
+  padding: 10px 20px; background: rgba(13, 18, 38, .85); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line);
 }
 .top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -2px; height: 2px; background: var(--spectral); background-size: 200% 100%; animation: slide 8s linear infinite; }
 .brand { display: flex; align-items: center; gap: 10px; margin-right: auto; }
 .brand svg { filter: drop-shadow(0 0 6px rgba(53, 224, 255, .6)); }
-.brand strong { letter-spacing: .14em; font-size: 15px; }
-.brand span { display: block; color: var(--muted); font-size: 11px; letter-spacing: .06em; }
+.brand strong { letter-spacing: .12em; font-size: 15px; }
+.brand span { display: block; color: var(--muted); font-size: 12px; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-.chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap; }
+.chip { font-size: 12px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap; }
 .chip.ok { color: #061018; background: var(--green); border-color: var(--green); font-weight: 700; }
-.chip.bad { color: #fff; background: var(--red); border-color: var(--red); font-weight: 700; }
 .chip.mag { color: #061018; background: var(--magenta); border-color: var(--magenta); font-weight: 700; }
 .chip.cy { color: #061018; background: var(--cyan); border-color: var(--cyan); font-weight: 700; }
 
-/* ── Сетка: док и панель карты сверху, ниже сцена и пульт ── */
 .wrap {
   position: relative; z-index: 2; max-width: 1280px; margin: 0 auto; padding: 20px; display: grid; gap: 18px;
   grid-template-columns: minmax(0, 1fr) 340px;
-  grid-template-areas: "dock dock" "sdcard sdcard" "stage rail";
+  grid-template-areas: "send send" "card card" "stage rail";
 }
-.card {
+.panel {
   background: linear-gradient(180deg, var(--surface), var(--bg1)); border: 1px solid var(--line); border-radius: 16px; padding: 18px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, .35); animation: rise .5s both;
 }
-.dock { grid-area: dock; position: relative; overflow: hidden; border-color: var(--violet); }
-.dock::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--spectral); background-size: 200% 100%; animation: slide 6s linear infinite; }
-.sdcard { grid-area: sdcard; animation-delay: .06s; }
-.sdcard[hidden] { display: none; }
+.send { grid-area: send; position: relative; overflow: hidden; border-color: var(--violet); }
+.send::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--spectral); background-size: 200% 100%; animation: slide 6s linear infinite; }
+.cardlist { grid-area: card; animation-delay: .06s; }
+.cardlist[hidden] { display: none; }
 .stage { grid-area: stage; animation-delay: .08s; }
 .rail { grid-area: rail; animation-delay: .05s; position: sticky; top: 76px; align-self: start; max-height: calc(100vh - 96px); overflow-y: auto; }
 
-/* ── Док устройства ── */
-.dock-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-.dock-head h2 { margin: 0; }
+h1 { font-size: 20px; margin: 0 0 2px; }
+h2 { font-size: 15px; margin: 0 0 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--cyan); }
+h3 { font-size: 12px; margin: 16px 0 8px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+h3:first-of-type { margin-top: 4px; }
+h3.mag { color: var(--magenta); }
+h3.cy { color: var(--cyan); }
+
+.steps { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+.steps span { font-size: 12px; color: var(--muted); background: var(--surface2); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; }
+.steps b { color: var(--cyan); }
+
+.send-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.send-head h2 { margin: 0; }
 .seg { display: flex; gap: 4px; background: var(--surface2); border: 1px solid var(--line); border-radius: 999px; padding: 3px; margin-right: auto; }
 .seg button { font: inherit; font-size: 12px; font-weight: 600; color: var(--muted); background: transparent; border: none; border-radius: 999px; padding: 6px 14px; cursor: pointer; transition: color .15s, background .15s; }
 .seg button.active { color: #061018; background: var(--spectral); }
@@ -115,17 +109,17 @@ body::after {
 #devState { font-size: 13px; color: var(--muted); }
 #devState.ok { color: var(--green); }
 #devState.err { color: var(--red); }
-.dock-grid { display: grid; gap: 10px; grid-template-columns: minmax(180px, 2fr) minmax(110px, 1fr) minmax(110px, 1fr) auto; align-items: end; }
-.dock-grid .ctl { margin: 0; }
-.dock-grid .btn { height: 38px; }
+.send-grid { display: grid; gap: 10px; grid-template-columns: minmax(180px, 2fr) minmax(110px, 1fr) minmax(110px, 1fr) auto; align-items: end; }
+.send-grid .ctl { margin: 0; }
+.send-grid .btn { height: 38px; }
 .sd-only { display: none; grid-template-columns: auto minmax(160px, 1fr) auto; align-items: center; }
-.dock[data-target="sd"] .sd-only { display: grid; }
-.dock[data-target="sd"] .wifi-only { display: none; }
+.send[data-target="sd"] .sd-only { display: grid; }
+.send[data-target="sd"] .wifi-only { display: none; }
 #sdInfo { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #sdInfo.ok { color: var(--green); }
-.dock-send { display: grid; gap: 10px; grid-template-columns: minmax(220px, 1fr) minmax(160px, 1fr); align-items: center; margin-top: 14px; }
+.send-row { display: grid; gap: 10px; grid-template-columns: minmax(220px, 1fr) minmax(160px, 1fr); align-items: center; margin-top: 14px; }
 .btn-send {
-  font: inherit; font-size: 15px; font-weight: 700; letter-spacing: .03em; color: #061018;
+  font: inherit; font-size: 15px; font-weight: 700; color: #061018;
   background: var(--spectral); border: none; border-radius: 12px; padding: 14px 18px; cursor: pointer;
   transition: transform .12s, box-shadow .12s; width: 100%;
 }
@@ -146,34 +140,24 @@ body::after {
 #upLog li .err { color: var(--red); }
 #upLog:empty { display: none; }
 
-/* ── Панель содержимого карты ── */
-.sdcard-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
-.sdcard-head h2 { margin: 0; margin-right: auto; }
-.sdcard-head span { font-size: 12px; color: var(--muted); }
-.sd-cols { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
-.sd-col h3 { margin: 0 0 8px; }
-.sd-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
-.sd-list li { display: flex; gap: 8px; align-items: center; background: var(--surface2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
-.sd-list canvas { width: 36px; height: 36px; border-radius: 5px; border: 1px solid var(--line); image-rendering: pixelated; flex: 0 0 auto; background: #000; }
-.sd-list .meta { flex: 1; min-width: 0; }
-.sd-list .meta b { display: block; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sd-list .meta span { font-size: 11px; color: var(--muted); }
-.sd-list .btn { padding: 4px 8px; font-size: 11px; }
-.sd-list .btn.danger { color: var(--red); border-color: var(--red); }
-.sd-list .btn.confirm { background: var(--red); border-color: var(--red); color: #fff; font-weight: 700; }
-.sd-empty { font-size: 12px; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 10px; text-align: center; }
+.cardlist-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.cardlist-head h2 { margin: 0; margin-right: auto; }
+.cardlist-head span { font-size: 12px; color: var(--muted); }
+.cols { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.col h3 { margin: 0 0 8px; }
+.filelist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.filelist li { display: flex; gap: 8px; align-items: center; background: var(--surface2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.filelist canvas { width: 36px; height: 36px; border-radius: 5px; border: 1px solid var(--line); image-rendering: pixelated; flex: 0 0 auto; background: #000; }
+.filelist .meta { flex: 1; min-width: 0; }
+.filelist .meta b { display: block; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filelist .meta span { font-size: 11px; color: var(--muted); }
+.filelist .btn { padding: 4px 8px; font-size: 11px; }
+.filelist .btn.danger { color: var(--red); border-color: var(--red); }
+.filelist .btn.confirm { background: var(--red); border-color: var(--red); color: #fff; font-weight: 700; }
+.empty { font-size: 12px; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 10px; text-align: center; }
 
-/* ── Типографика ── */
-h1 { font-size: 20px; margin: 0 0 2px; }
-h2 { font-size: 15px; margin: 0 0 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--cyan); }
-h3 { font-size: 11px; margin: 16px 0 8px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
-h3:first-of-type { margin-top: 4px; }
-h3.mag { color: var(--magenta); }
-h3.cy { color: var(--cyan); }
 .stage-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .src-meta { color: var(--muted); font-size: 12px; }
-
-/* ── Сцена ── */
 .drop { border: 1px dashed var(--line); border-radius: 12px; padding: 14px; transition: border-color .2s, background .2s; }
 .drop.over { border-color: var(--cyan); background: rgba(53, 224, 255, .06); }
 .previews { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
@@ -184,17 +168,16 @@ figure.out canvas.flash { animation: flash .5s ease-out; }
 figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 28px; }
 .drop-hint { color: var(--muted); font-size: 12px; margin: 12px 0 10px; text-align: center; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }
-.patterns { display: flex; gap: 8px; }
-.patterns button { padding: 3px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface2); cursor: pointer; line-height: 0; transition: transform .15s, border-color .15s; }
-.patterns button:hover { transform: translateY(-2px); border-color: var(--cyan); }
-.patterns button.active { border-color: var(--magenta); box-shadow: 0 0 8px rgba(255, 79, 216, .5); }
-.patterns canvas { border-radius: 5px; image-rendering: pixelated; }
+.samples { display: flex; gap: 8px; }
+.samples button { padding: 3px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface2); cursor: pointer; line-height: 0; transition: transform .15s, border-color .15s; }
+.samples button:hover { transform: translateY(-2px); border-color: var(--cyan); }
+.samples button.active { border-color: var(--magenta); box-shadow: 0 0 8px rgba(255, 79, 216, .5); }
+.samples canvas { border-radius: 5px; image-rendering: pixelated; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin-top: 14px; }
 .stats div { background: var(--surface2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; text-align: center; }
 .stats b { display: block; font-size: 16px; color: var(--amber); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stats span { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.stats span { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
 
-/* ── Пульт ── */
 .ctl { display: block; margin: 0 0 10px; }
 .ctl > span { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .ctl output { color: var(--cyan); font-variant-numeric: tabular-nums; }
@@ -216,12 +199,13 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
 .btn.active { background: var(--magenta); border-color: var(--magenta); color: #061018; font-weight: 700; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .btn-row .btn { flex: 1; }
-.fmt-note { font-size: 11px; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 8px; margin: 0 0 10px; }
-.fmt-note b { color: var(--cyan); }
-#fmtHint { font-size: 11px; color: var(--muted); margin: 0 0 10px; min-height: 15px; }
-.tag { font-size: 10px; color: var(--amber); border: 1px solid var(--amber); border-radius: 999px; padding: 2px 8px; vertical-align: middle; letter-spacing: .1em; }
+.hint { font-size: 11px; color: var(--muted); margin: 0 0 10px; min-height: 15px; }
+details.eng { border: 1px dashed var(--line); border-radius: 10px; padding: 10px; margin-top: 12px; }
+details.eng summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+details.eng[open] summary { margin-bottom: 8px; color: var(--cyan); }
+.eng-note { font-size: 11px; color: var(--muted); }
+.eng-note b { color: var(--cyan); }
 
-/* ── Тосты ── */
 #toasts { position: fixed; right: 16px; bottom: 16px; z-index: 100; display: flex; flex-direction: column; gap: 8px; max-width: min(360px, 90vw); }
 .toast { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--blue); border-radius: 10px; padding: 10px 12px; font-size: 13px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); display: flex; gap: 10px; align-items: center; animation: rise .25s both; }
 .toast.ok { border-left-color: var(--green); }
@@ -229,13 +213,12 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
 .toast.warn { border-left-color: var(--amber); }
 .toast button { margin-left: auto; flex: 0 0 auto; }
 
-/* ── Адаптив и доступность ── */
 @media (max-width: 980px) {
-  .wrap { grid-template-columns: 1fr; grid-template-areas: "dock" "sdcard" "stage" "rail"; }
+  .wrap { grid-template-columns: 1fr; grid-template-areas: "send" "card" "stage" "rail"; }
   .rail { position: static; max-height: none; }
-  .dock-grid { grid-template-columns: 1fr 1fr; }
+  .send-grid { grid-template-columns: 1fr 1fr; }
   .sd-only { grid-template-columns: 1fr; }
-  .dock-send { grid-template-columns: 1fr; }
+  .send-row { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -261,204 +244,215 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
     </svg>
     <div>
       <strong>HOLOCUBIC</strong>
-      <span>конвертер · хромакей · GIF · форматы сверены с прошивкой</span>
+      <span>картинки и анимации на ваш кубик</span>
     </div>
   </div>
   <div class="chips">
-    <span class="chip ok" id="chipBytes">—</span>
-    <span class="chip cy" id="chipFmt">BIN v8α</span>
-    <span class="chip mag" id="chipChroma" hidden>CHROMA</span>
-    <span class="chip cy" id="chipAnim" hidden>ANIM</span>
-    <span class="chip">240×240</span>
+    <span class="chip ok" id="chipReady">Готово к отправке</span>
+    <span class="chip mag" id="chipBg" hidden>Фон убран</span>
+    <span class="chip cy" id="chipAnim" hidden>Анимация</span>
   </div>
 </header>
 
 <main class="wrap">
-  <!-- Док доставки -->
-  <section class="card dock" id="dock" data-target="sd">
-    <div class="dock-head">
-      <h2>Доставка на куб</h2>
-      <div class="seg" role="tablist" aria-label="Режим доставки">
-        <button id="targetWifi" role="tab" aria-selected="false">Wi-Fi → кубик</button>
-        <button id="targetSd" class="active" role="tab" aria-selected="true">Папка SD</button>
+  <!-- Шаг 3: отправка -->
+  <section class="panel send" id="send" data-target="sd">
+    <div class="send-head">
+      <h2>Отправка на кубик</h2>
+      <div class="seg" role="tablist" aria-label="Куда отправлять">
+        <button id="targetSd" class="active" role="tab" aria-selected="true">На карту памяти</button>
+        <button id="targetWifi" role="tab" aria-selected="false">По Wi-Fi (когда кубик собран)</button>
       </div>
       <span class="led" id="devLed" aria-hidden="true"></span>
-      <span id="devState">папка SD не выбрана</span>
+      <span id="devState">Папка карты не выбрана</span>
     </div>
 
-    <div class="dock-grid wifi-only">
-      <label class="ctl"><span>Адрес устройства</span><input type="url" id="endpoint" value="http://192.168.1.151" spellcheck="false"></label>
+    <div class="send-grid wifi-only">
+      <label class="ctl"><span>Адрес кубика в сети</span><input type="url" id="endpoint" value="http://192.168.1.151" spellcheck="false"></label>
       <label class="ctl"><span>Логин</span><input type="text" id="user" value="admin" spellcheck="false"></label>
       <label class="ctl"><span>Пароль</span><input type="password" id="pass" value=""></label>
-      <button class="btn" id="connectBtn">Подключить</button>
+      <button class="btn" id="connectBtn">Проверить связь</button>
     </div>
 
-    <div class="dock-grid sd-only">
-      <button class="btn" id="pickSdBtn">Выбрать папку SD…</button>
-      <span id="sdInfo">папка не выбрана · структура image/ movie/ config/ upload_stage/ создастся сама</span>
-      <button class="btn" id="sdRefreshBtn">Обновить</button>
+    <div class="send-grid sd-only">
+      <button class="btn" id="pickSdBtn">Выбрать папку карты…</button>
+      <span id="sdInfo">Папка не выбрана. Подойдёт любая папка на компьютере — нужные подпапки создадутся сами.</span>
+      <button class="btn" id="sdRefreshBtn">Обновить список</button>
     </div>
 
-    <div class="dock-send">
-      <button class="btn-send" id="sendBtn"><span id="sendVerb">Записать в SD: </span><span id="sendName">cat.bin</span></button>
+    <div class="send-row">
+      <button class="btn-send" id="sendBtn"><span id="sendVerb">Отправить на карту: </span><span id="sendName">cat.jpg</span></button>
       <div class="send-side">
         <div class="bar"><i></i></div>
-        <div id="upStatus">Конвертер работает локально. Режим «Папка SD» пишет файлы на карту уже сейчас.</div>
+        <div id="upStatus">Выберите папку карты, настройте картинку слева и нажмите большую кнопку.</div>
       </div>
     </div>
     <ul id="upLog"></ul>
   </section>
 
-  <!-- Содержимое карты -->
-  <section class="card sdcard" id="sdCard" hidden>
-    <div class="sdcard-head">
-      <h2>Содержимое карты</h2>
-      <span id="sdCardMeta">—</span>
+  <!-- Что уже лежит на карте -->
+  <section class="panel cardlist" id="cardList" hidden>
+    <div class="cardlist-head">
+      <h2>Что уже на карте</h2>
+      <span id="cardMeta">—</span>
     </div>
-    <div class="sd-cols">
-      <div class="sd-col">
-        <h3 class="cy">image/ · .bin и .jpg</h3>
-        <ul class="sd-list" id="sdImageList"></ul>
-        <div class="sd-empty" id="sdImageEmpty">пока пусто</div>
+    <div class="cols">
+      <div class="col">
+        <h3 class="cy">Картинки</h3>
+        <ul class="filelist" id="imageList"></ul>
+        <div class="empty" id="imageEmpty">Пока пусто</div>
       </div>
-      <div class="sd-col">
-        <h3 class="mag">movie/ · .rgb</h3>
-        <ul class="sd-list" id="sdMovieList"></ul>
-        <div class="sd-empty" id="sdMovieEmpty">пока пусто</div>
+      <div class="col">
+        <h3 class="mag">Анимации</h3>
+        <ul class="filelist" id="movieList"></ul>
+        <div class="empty" id="movieEmpty">Пока пусто</div>
       </div>
     </div>
   </section>
 
-  <!-- Сцена -->
-  <section class="card stage">
+  <!-- Шаги 1 и 2: выбор и настройка -->
+  <section class="panel stage">
+    <div class="steps">
+      <span><b>1</b> · выберите фото или GIF</span>
+      <span><b>2</b> · настройте вид справа</span>
+      <span><b>3</b> · отправьте или скачайте</span>
+    </div>
     <div class="stage-head">
-      <h1>Сцена → куб</h1>
-      <div class="src-meta" id="srcMeta">источник: тестовый кадр</div>
+      <h1>Ваша картинка</h1>
+      <div class="src-meta" id="srcMeta">Сейчас показан пример: кот на белом фоне</div>
     </div>
     <div class="drop" id="drop">
       <div class="previews">
         <figure>
           <canvas id="srcCv" width="240" height="240"></canvas>
-          <figcaption id="srcCap">источник · клик = пипетка фона</figcaption>
+          <figcaption id="srcCap">Оригинал</figcaption>
         </figure>
         <figure class="out">
           <canvas id="outCv" width="240" height="240"></canvas>
-          <figcaption>как увидит куб (после квантования)</figcaption>
-        </figure>
-        <figure>
-          <canvas id="probeCv" width="240" height="240"></canvas>
-          <figcaption id="probeInfo">зонд: наведи на «как увидит куб»</figcaption>
+          <figcaption>Так будет выглядеть на кубике</figcaption>
         </figure>
       </div>
-      <div class="drop-hint">Фото или GIF: выбери файл, перетащи сюда или вставь из буфера (Ctrl+V). GIF пакуется в /movie/*.rgb (LE, без заголовка).</div>
+      <div class="drop-hint">Перетащите сюда фото или GIF, нажмите «Выбрать файл» или вставьте из буфера (Ctrl+V).</div>
       <div class="row">
         <button class="btn" id="pickBtn">Выбрать файл</button>
         <input type="file" id="file" accept="image/*" hidden>
-        <div class="patterns" id="patterns"></div>
+        <div class="samples" id="samples"></div>
       </div>
     </div>
     <div class="stats">
-      <div><b id="stBytes">172 804</b><span id="stBytesLabel">байт .bin</span></div>
+      <div><b id="stSize">—</b><span id="stSizeLabel">размер файла</span></div>
       <div><b id="stColors">—</b><span>цветов</span></div>
-      <div><b id="stMs">—</b><span>мс</span></div>
-      <div><b id="stName">cat.bin</b><span>имя файла</span></div>
+      <div><b id="stMs">—</b><span>обработка, мс</span></div>
+      <div><b id="stName">cat.jpg</b><span>имя файла</span></div>
     </div>
     <div class="btn-row">
-      <button class="btn" id="dlBtn">Скачать .bin</button>
-      <button class="btn" id="dlAnimBtn">Скачать .rgb</button>
-      <button class="btn" id="dlJpgBtn">Скачать .jpg</button>
-      <button class="btn" id="pngBtn">PNG превью</button>
+      <button class="btn" id="dlBtn">Скачать файл для кубика</button>
+      <button class="btn" id="dlAnimBtn">Скачать анимацию</button>
+      <button class="btn" id="dlJpgBtn">Скачать как фото JPG</button>
+      <button class="btn" id="pngBtn">Скачать картинку PNG</button>
     </div>
   </section>
 
-  <!-- Пульт -->
-  <aside class="card rail">
-    <h2>Пульт</h2>
+  <!-- Настройки -->
+  <aside class="panel rail">
+    <h2>Настройки</h2>
 
-    <h3>Геометрия</h3>
-    <label class="ctl"><span>Масштабирование</span>
+    <h3>Кадрирование</h3>
+    <label class="ctl"><span>Как вписать в квадрат</span>
       <select id="fit">
-        <option value="cover">cover · обрезка по центру</option>
-        <option value="contain">contain · целиком</option>
-        <option value="stretch">stretch · растянуть</option>
+        <option value="cover">Заполнить квадрат (обрезать края)</option>
+        <option value="contain">Вписать целиком</option>
+        <option value="stretch">Растянуть</option>
       </select>
     </label>
-    <label class="ctl"><span>Зум <output id="oZoom">1.00</output></span><input type="range" id="zoom" min="0.5" max="3" step="0.01" value="1"></label>
-    <label class="ctl"><span>Сдвиг X <output id="oPx">0</output></span><input type="range" id="px" min="-120" max="120" step="1" value="0"></label>
-    <label class="ctl"><span>Сдвиг Y <output id="oPy">0</output></span><input type="range" id="py" min="-120" max="120" step="1" value="0"></label>
+    <label class="ctl"><span>Приближение <output id="oZoom">1.00</output></span><input type="range" id="zoom" min="0.5" max="3" step="0.01" value="1"></label>
+    <label class="ctl"><span>Сдвиг влево-вправо <output id="oPx">0</output></span><input type="range" id="px" min="-120" max="120" step="1" value="0"></label>
+    <label class="ctl"><span>Сдвиг вверх-вниз <output id="oPy">0</output></span><input type="range" id="py" min="-120" max="120" step="1" value="0"></label>
     <label class="ctl"><span>Поворот</span>
       <select id="rot">
-        <option value="0">0°</option><option value="90">90°</option>
+        <option value="0">Без поворота</option><option value="90">90°</option>
         <option value="180">180°</option><option value="270">270°</option>
       </select>
     </label>
-    <label class="switch"><input type="checkbox" id="flip"><i></i><span>Отразить по горизонтали</span></label>
+    <label class="switch"><input type="checkbox" id="flip"><i></i><span>Отразить зеркально</span></label>
 
-    <h3 class="mag">Хромакей · фон</h3>
-    <label class="switch"><input type="checkbox" id="chromaOn"><i></i><span>Заменять фон</span></label>
+    <h3 class="mag">Фон</h3>
+    <label class="switch"><input type="checkbox" id="chromaOn"><i></i><span>Убрать однотонный фон</span></label>
     <div class="btn-row">
-      <button class="btn" id="pickKeyBtn">Пипетка фона</button>
-      <button class="btn" id="chromaClear">Сброс ключа</button>
+      <button class="btn" id="pickKeyBtn">Ткнуть в фон на фото</button>
+      <button class="btn" id="chromaClear">Вернуть фон</button>
     </div>
-    <label class="ctl color"><span>Ключ (цвет фона) <output id="oKey">—</output></span><input type="color" id="chromaKey" value="#ffffff"></label>
-    <label class="ctl color"><span>Допуск <output id="oTol">36</output></span><input type="range" id="chromaTol" min="0" max="120" step="1" value="36"></label>
-    <label class="ctl color"><span>Мягкость края <output id="oFeather">18</output></span><input type="range" id="chromaFeather" min="0" max="60" step="1" value="18"></label>
-    <label class="ctl out"><span>Цвет замены</span><input type="color" id="chromaReplace" value="#000000"></label>
+    <label class="ctl color"><span>Какой цвет убирать <output id="oKey">—</output></span><input type="color" id="chromaKey" value="#ffffff"></label>
+    <label class="ctl color"><span>Сколько похожих оттенков убирать <output id="oTol">36</output></span><input type="range" id="chromaTol" min="0" max="120" step="1" value="36"></label>
+    <label class="ctl color"><span>Плавность края <output id="oFeather">18</output></span><input type="range" id="chromaFeather" min="0" max="60" step="1" value="18"></label>
+    <label class="ctl out"><span>Чем заменить фон</span><input type="color" id="chromaReplace" value="#000000"></label>
+    <div class="hint" id="bgHint">Нажмите «Ткнуть в фон на фото», затем кликните по фону на левом预览.</div>
 
-    <h3>Цвет</h3>
+    <h3>Цвета</h3>
     <label class="ctl color"><span>Яркость <output id="oBri">0</output></span><input type="range" id="bri" min="-100" max="100" step="1" value="0"></label>
     <label class="ctl color"><span>Контраст <output id="oCon">0</output></span><input type="range" id="con" min="-100" max="100" step="1" value="0"></label>
     <label class="ctl color"><span>Насыщенность <output id="oSat">0</output></span><input type="range" id="sat" min="-100" max="100" step="1" value="0"></label>
-    <label class="ctl color"><span>Дизеринг (борьба с бандингом)</span>
+    <label class="ctl color"><span>Сглаживание полос на градиентах</span>
       <select id="dither">
-        <option value="none">нет</option>
-        <option value="bayer">Bayer 4×4</option>
-        <option value="fs">Floyd–Steinberg</option>
+        <option value="none">Выключено</option>
+        <option value="bayer">Лёгкое</option>
+        <option value="fs">Аккуратное (медленнее)</option>
       </select>
     </label>
 
-    <h3 class="cy">Анимация · GIF</h3>
-    <label class="ctl out"><span>FPS вывода (фикс. для .rgb)</span>
+    <h3 class="cy">Анимация (если открыт GIF)</h3>
+    <label class="ctl out"><span>Кадров в секунду</span>
       <select id="fps">
-        <option value="10">10</option><option value="15">15</option>
-        <option value="20" selected>20</option><option value="25">25</option>
-        <option value="30">30</option>
+        <option value="10">10 — плавно и экономно</option>
+        <option value="15">15</option>
+        <option value="20" selected>20 — обычно лучше всего</option>
+        <option value="25">25</option>
+        <option value="30">30 — максимально плавно</option>
       </select>
     </label>
     <div class="btn-row">
       <button class="btn" id="playBtn">Пауза</button>
-      <button class="btn" id="stepBtn">Кадр +1</button>
+      <button class="btn" id="stepBtn">Следующий кадр</button>
     </div>
     <label class="ctl out"><span>Кадр <output id="oFrame">—</output></span><input type="range" id="scrub" min="0" max="0" step="1" value="0"></label>
 
-    <h3>Формат кадра</h3>
-    <div class="seg small" role="tablist" aria-label="Формат кадра">
-      <button id="fmtBin" class="active" role="tab" aria-selected="true">BIN v8α</button>
-      <button id="fmtJpg" role="tab" aria-selected="false">JPG</button>
+    <h3>Файл</h3>
+    <div class="seg small" role="tablist" aria-label="Формат файла">
+      <button id="fmtJpg" class="active" role="tab" aria-selected="true">Надёжный JPG</button>
+      <button id="fmtBin" role="tab" aria-selected="false">Родной формат кубика</button>
     </div>
-    <div id="fmtHint">BIN: LVGL v8 α-бинарник, как эталонные файлы карты.</div>
-    <div class="fmt-note">
-      <b>.bin</b> = заголовок 4 Б (05 C0 03 1E) + RGB565 LE + FF.<br>
-      <b>.rgb</b> = кадры RGB565 LE подряд, без заголовка.<br>
-      <b>.jpg</b> = прошивка декодирует сама (TJpgDec) — гарантированный путь.
-    </div>
-    <label class="ctl out"><span>Фон (для contain)</span><input type="color" id="bg" value="#000000"></label>
-    <label class="ctl out"><span>Зум зонда</span>
-      <select id="pzoom">
-        <option value="4">4×</option><option value="8" selected>8×</option><option value="16">16×</option>
-      </select>
-    </label>
-    <label class="switch"><input type="checkbox" id="grid" checked><i></i><span>Сетка пикселей в зонде</span></label>
-    <label class="ctl out"><span>Имя файла</span><input type="text" id="fname" value="cat.bin" spellcheck="false"></label>
+    <div class="hint" id="fmtHint">JPG understands сам кубик: самый надёжный вариант для картинок.</div>
+    <label class="ctl out"><span>Имя файла</span><input type="text" id="fname" value="cat.jpg" spellcheck="false"></label>
     <div class="btn-row">
-      <button class="btn" id="resetBtn">Сброс</button>
+      <button class="btn" id="resetBtn">Сбросить настройки</button>
       <button class="btn" id="randBtn">Случайный стиль</button>
     </div>
+
+    <details class="eng">
+      <summary>Для инженеров: форматы, лупа и точные цвета</summary>
+      <div class="eng-note">
+        <b>.bin</b> — LVGL v8 binary: заголовок 4 Б (cf=5 TRUE_COLOR_ALPHA, w&lt;&lt;10, h&lt;&lt;21; для 240×240 байты 05 C0 03 1E), далее на пиксель [RGB565 lo, hi, alpha=FF]; 172 804 Б.<br>
+        <b>.rgb</b> — покадровый raw RGB565 little-endian без заголовка; кадр 115 200 Б; читается RgbPlayDecoder через pushImageDMA при swap=false.<br>
+        <b>.jpg</b> — прямой путь TJpgDec (picture_init делает setSwapBytes(true)).<br>
+        Зонд ниже показывает фактический RGB565 LE текущего кадра.
+      </div>
+      <figure>
+        <canvas id="probeCv" width="240" height="240"></canvas>
+        <figcaption id="probeInfo">Лупа: наведите на «Так будет выглядеть на кубике»</figcaption>
+      </figure>
+      <label class="ctl out"><span>Увеличение лупы</span>
+        <select id="pzoom">
+          <option value="4">4×</option><option value="8" selected>8×</option><option value="16">16×</option>
+        </select>
+      </label>
+      <label class="switch"><input type="checkbox" id="grid" checked><i></i><span>Сетка пикселей в лупе</span></label>
+      <label class="ctl out"><span>Фон для режима «вписать целиком»</span><input type="color" id="bg" value="#000000"></label>
+    </details>
   </aside>
 </main>
 
 <div id="toasts"></div>
-<noscript><p style="padding:20px;color:#ff5d6c">Нужен JavaScript: конвертация выполняется в браузере.</p></noscript>
+<noscript><p style="padding:20px;color:#ff5d6c">Нужен JavaScript: вся обработка идёт в браузере.</p></noscript>
 
 <script>
 'use strict';
@@ -475,20 +469,20 @@ const LV_CF_TRUE_COLOR_ALPHA = 5;
 const LV_HEADER = (LV_CF_TRUE_COLOR_ALPHA | (W << 10) | (H << 21)) >>> 0;
 const MAX_FRAMES = 240;
 const SD_DIRS = ['image', 'movie', 'config', 'upload_stage'];
-const SD_LIST_LIMIT = 60;
+const LIST_LIMIT = 60;
 
 const DEFAULTS = {
   fit: 'cover', zoom: 1, px: 0, py: 0, rot: 0, flip: false,
   bri: 0, con: 0, sat: 0, dither: 'none',
   bg: '#000000', grid: true, pzoom: 8,
   chromaOn: false, chromaKey: null, chromaTol: 36, chromaFeather: 18, chromaReplace: '#000000',
-  fps: 20, fmt: 'bin'
+  fps: 20, fmt: 'jpg'
 };
 
 let S = Object.assign({}, DEFAULTS);
 try { Object.assign(S, JSON.parse(localStorage.getItem('hc-conv') || '{}')); } catch (e) { /* приватный режим */ }
 delete S.endian;
-if (S.fmt !== 'jpg') S.fmt = 'bin';
+if (S.fmt !== 'bin') S.fmt = 'jpg';
 
 let src = null;
 let animSrc = null;
@@ -502,10 +496,10 @@ let currentBlob = null;
 let currentRaw = null;
 let lastColors = 0;
 let lastMs = 0;
+let lastJpgSize = 0;
 let probePos = { x: 120, y: 120 };
 let pending = false;
 let pickMode = false;
-let deviceOk = false;
 let uploadLog = [];
 let target = 'sd';
 let sdRoot = null;
@@ -555,7 +549,7 @@ function loadDevice() {
 
 function deliveryExt() {
   if (mode === 'anim') return '.rgb';
-  return S.fmt === 'jpg' ? '.jpg' : '.bin';
+  return S.fmt === 'bin' ? '.bin' : '.jpg';
 }
 
 function fileName(ext) {
@@ -582,7 +576,7 @@ function toast(msg, kind, actionLabel, actionFn) {
   setTimeout(() => box.remove(), actionLabel ? 6000 : 4200);
 }
 
-/* ═══ 3. Контейнеры, сверенные с прошивкой ═══ */
+/* ═══ 3. Форматы файлов (сверены с прошивкой) ═══ */
 function buildBinV8(rawLE) {
   const out = new Uint8Array(BIN_BYTES);
   out[0] = LV_HEADER & 255;
@@ -605,7 +599,11 @@ function buildRgbLE(rawFrames) {
 
 function encodeJpeg() {
   return new Promise((resolve, reject) => {
-    $('outCv').toBlob((b) => (b ? resolve(b) : reject(new Error('JPEG не собрался'))), 'image/jpeg', 0.92);
+    $('outCv').toBlob((b) => {
+      if (!b) { reject(new Error('не удалось собрать JPG')); return; }
+      lastJpgSize = b.size;
+      resolve(b);
+    }, 'image/jpeg', 0.92);
   });
 }
 
@@ -654,7 +652,7 @@ function looksLikeBinV8(bytes) {
   return (hdr & 31) === LV_CF_TRUE_COLOR_ALPHA && ((hdr >>> 10) & 2047) === W && ((hdr >>> 21) & 2047) === H;
 }
 
-/* ═══ 4. GIF-декодер ═══ */
+/* ═══ 4. Разбор GIF в браузере ═══ */
 function readColorTable(u, state, count) {
   const table = [];
   for (let i = 0; i < count; i++) {
@@ -833,8 +831,8 @@ function decodeGif(buffer) {
   return { w: gifW, h: gifH, frames: outFrames };
 }
 
-/* ═══ 5. Тестовые кадры ═══ */
-function makePattern(name, file, draw) {
+/* ═══ 5. Примеры для быстрого старта ═══ */
+function makeSample(name, file, draw) {
   const cv = document.createElement('canvas');
   cv.width = 480;
   cv.height = 480;
@@ -842,8 +840,8 @@ function makePattern(name, file, draw) {
   return { cv, name, file };
 }
 
-const patterns = [
-  makePattern('Спектр', 'spectrum.bin', (g, n) => {
+const samples = [
+  makeSample('Пример: градиент', 'gradient.jpg', (g, n) => {
     const grad = g.createLinearGradient(0, 0, n, n);
     grad.addColorStop(0, '#35e0ff');
     grad.addColorStop(0.35, '#8b7bff');
@@ -856,20 +854,10 @@ const patterns = [
     glow.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = glow;
     g.fillRect(0, 0, n, n);
-    g.fillStyle = 'rgba(7,10,20,.55)';
-    for (let y = 0; y < n; y += 6) g.fillRect(0, y, n, 2);
   }),
-  makePattern('Шар', 'sphere.bin', (g, n) => {
+  makeSample('Пример: шар', 'sphere.jpg', (g, n) => {
     g.fillStyle = '#070a14';
     g.fillRect(0, 0, n, n);
-    g.strokeStyle = 'rgba(53,224,255,.25)';
-    g.lineWidth = 1;
-    for (let i = 0; i < 14; i++) {
-      g.beginPath();
-      g.moveTo(0, n * 0.62 + i * i * 1.6);
-      g.lineTo(n, n * 0.62 + i * i * 1.6);
-      g.stroke();
-    }
     const sphere = g.createRadialGradient(n * 0.4, n * 0.36, 8, n * 0.5, n * 0.45, n * 0.34);
     sphere.addColorStop(0, '#eaf2ff');
     sphere.addColorStop(0.25, '#35e0ff');
@@ -881,25 +869,7 @@ const patterns = [
     g.arc(n * 0.5, n * 0.45, n * 0.33, 0, 7);
     g.fill();
   }),
-  makePattern('Сетка', 'bars.bin', (g, n) => {
-    const cols = ['#eaf2ff', '#ffb454', '#35e0ff', '#57e389', '#ff4fd8', '#ff5d6c', '#5aa7ff', '#121a33'];
-    cols.forEach((c, i) => {
-      g.fillStyle = c;
-      g.fillRect(i * n / 8, 0, n / 8 + 1, n * 0.62);
-    });
-    const ramp = g.createLinearGradient(0, 0, n, 0);
-    ramp.addColorStop(0, '#000');
-    ramp.addColorStop(1, '#fff');
-    g.fillStyle = ramp;
-    g.fillRect(0, n * 0.62, n, n * 0.2);
-    for (let y = 0; y < 8; y++) {
-      for (let x = 0; x < 16; x++) {
-        g.fillStyle = (x + y) % 2 ? '#eaf2ff' : '#070a14';
-        g.fillRect(x * n / 16, n * 0.82 + y * n * 0.0225, n / 16 + 1, n * 0.0225 + 1);
-      }
-    }
-  }),
-  makePattern('Кот на белом', 'cat.bin', (g, n) => {
+  makeSample('Пример: кот на белом', 'cat.jpg', (g, n) => {
     g.fillStyle = '#ffffff';
     g.fillRect(0, 0, n, n);
     g.fillStyle = 'rgba(40,30,60,.12)';
@@ -951,7 +921,7 @@ function makePulseAnimation() {
   return { w: 240, h: 240, frames: frameList };
 }
 
-/* ═══ 6. Пайплайн → RGB565 LE ═══ */
+/* ═══ 6. Обработка картинки ═══ */
 function quantize565(r, g, b) {
   return ((clamp8(r) & 0xF8) << 8) | ((clamp8(g) & 0xFC) << 3) | (clamp8(b) >> 3);
 }
@@ -1085,7 +1055,7 @@ function resampleTimeline(anim, fps) {
   const totalMs = anim.frames.reduce((sum, f) => sum + f.delay, 0);
   const wanted = Math.max(1, Math.round(totalMs / 1000 * fps));
   const count = Math.min(MAX_FRAMES, wanted);
-  if (wanted > MAX_FRAMES) toast('GIF длинный: обрезано до ' + MAX_FRAMES + ' кадров.', 'warn');
+  if (wanted > MAX_FRAMES) toast('Анимация длинная: оставлено первые ' + MAX_FRAMES + ' кадров.', 'warn');
   const picks = [];
   let frameIndex = 0;
   let cumulative = anim.frames[0].delay;
@@ -1119,7 +1089,7 @@ function blitFrame(i) {
   currentRaw = frames[i].raw;
   lastColors = frames[i].colors;
   $('scrub').value = String(i);
-  $('oFrame').textContent = (i + 1) + '/' + frames.length;
+  $('oFrame').textContent = (i + 1) + ' из ' + frames.length;
   drawProbe();
 }
 
@@ -1135,7 +1105,7 @@ function playLoop(ts) {
   }
 }
 
-/* ═══ 8. Рендер, статистика, зонд ═══ */
+/* ═══ 8. Показ и цифры ═══ */
 function drawSourcePreview() {
   srcCtx.fillStyle = '#0b0e1a';
   srcCtx.fillRect(0, 0, W, H);
@@ -1149,27 +1119,26 @@ function drawSourcePreview() {
 
 function syncStats() {
   const isAnim = mode === 'anim';
-  const total = isAnim ? frames.length * RAW_BYTES : BIN_BYTES;
-  $('stBytes').textContent = isAnim ? fmt(total) : (S.fmt === 'jpg' ? 'JPEG' : fmt(total));
-  $('stBytesLabel').textContent = isAnim ? 'байт .rgb' : (S.fmt === 'jpg' ? 'байт .jpg после кодирования' : 'байт .bin');
+  $('stSize').textContent = isAnim ? fmt(frames.length * RAW_BYTES) : (S.fmt === 'jpg' ? (lastJpgSize ? fmt(lastJpgSize) : 'посчитается при отправке') : fmt(BIN_BYTES));
+  $('stSizeLabel').textContent = isAnim ? 'размер анимации, байт' : (S.fmt === 'jpg' ? 'размер JPG, байт' : 'размер файла, байт');
   $('stColors').textContent = fmt(lastColors);
-  $('stMs').textContent = lastMs.toFixed(1);
+  $('stMs').textContent = lastMs.toFixed(0);
   $('stName').textContent = fileName();
   $('sendName').textContent = fileName();
-  $('sendVerb').textContent = target === 'sd' ? 'Записать в SD: ' : 'Отправить на кубик: ';
-  const chip = $('chipBytes');
-  chip.textContent = isAnim ? fmt(total) + ' B · RGB LE' : (S.fmt === 'jpg' ? 'JPG · TJpgDec' : fmt(total) + ' B · BIN v8α');
-  chip.className = 'chip ok';
-  $('chipFmt').textContent = isAnim ? 'RGB LE' : (S.fmt === 'jpg' ? 'JPG' : 'BIN v8α');
-  $('chipChroma').hidden = !(S.chromaOn && S.chromaKey);
+  $('sendVerb').textContent = target === 'sd' ? 'Отправить на карту: ' : 'Отправить по Wi-Fi: ';
+  $('chipReady').textContent = isAnim ? 'Анимация готова' : 'Готово к отправке';
+  $('chipBg').hidden = !(S.chromaOn && S.chromaKey);
   const animChip = $('chipAnim');
   animChip.hidden = !isAnim;
-  if (isAnim) animChip.textContent = frames.length + ' кадр · ' + S.fps + ' fps';
-  $('dlBtn').textContent = isAnim ? 'Скачать .rgb' : (S.fmt === 'jpg' ? 'Скачать .jpg' : 'Скачать .bin (' + fmt(BIN_BYTES) + ' Б)');
-  $('dlAnimBtn').textContent = isAnim ? 'Скачать .rgb (' + fmt(frames.length * RAW_BYTES) + ' Б)' : 'Скачать .rgb';
+  if (isAnim) animChip.textContent = frames.length + ' кадров · ' + S.fps + ' к/с';
+  $('dlBtn').textContent = isAnim ? 'Скачать анимацию' : (S.fmt === 'jpg' ? 'Скачать JPG для кубика' : 'Скачать файл кубика');
+  $('dlAnimBtn').textContent = isAnim ? 'Скачать анимацию (' + fmt(frames.length * RAW_BYTES) + ' Б)' : 'Скачать анимацию';
   $('fmtHint').textContent = S.fmt === 'jpg'
-    ? 'JPG: прошивка декодирует сама (TJpgDec) — гарантированный путь.'
-    : 'BIN: LVGL v8 α-бинарник, как эталонные файлы карты.';
+    ? 'JPG понимает сам кубик: самый надёжный вариант для картинок.'
+    : 'Родной формат кубика: картинка показывается без декодирования, но требует точного формата.';
+  $('bgHint').textContent = S.chromaOn && S.chromaKey
+    ? 'Фон убирается. Ползунками подстройте, сколько оттенков убирать и плавность края.'
+    : 'Нажмите «Ткнуть в фон на фото», затем кликните по фону на левом预览.';
 }
 
 function convert() {
@@ -1224,9 +1193,9 @@ function drawProbe() {
   const p = (probePos.y * W + probePos.x) * 2;
   const v = currentRaw[p] | (currentRaw[p + 1] << 8);
   const [r8, g8, b8] = reconstruct565(v);
-  $('probeInfo').textContent = 'x:' + probePos.x + ' y:' + probePos.y +
-    ' · 0x' + v.toString(16).padStart(4, '0').toUpperCase() + ' LE' +
-    ' · rgb(' + r8 + ',' + g8 + ',' + b8 + ')';
+  $('probeInfo').textContent = 'Точка ' + probePos.x + ',' + probePos.y +
+    ' · код 0x' + v.toString(16).padStart(4, '0').toUpperCase() +
+    ' · цвет rgb(' + r8 + ',' + g8 + ',' + b8 + ')';
 }
 
 function probeFromEvent(e) {
@@ -1236,12 +1205,12 @@ function probeFromEvent(e) {
   drawProbe();
 }
 
-/* ═══ 9. Пульт ═══ */
+/* ═══ 9. Настройки: привязки ═══ */
 function setPickMode(on) {
   pickMode = on;
   $('pickKeyBtn').classList.toggle('active', on);
   $('srcCv').style.cursor = on ? 'crosshair' : 'default';
-  $('srcCap').textContent = on ? 'КЛИКНИ ПО ФОНУ здесь' : 'источник · клик = пипетка фона';
+  $('srcCap').textContent = on ? 'Кликните по фону здесь' : 'Оригинал';
 }
 
 function syncInputs() {
@@ -1264,10 +1233,10 @@ function syncInputs() {
   $('chromaReplace').value = S.chromaReplace;
   $('chromaKey').value = S.chromaKey ? rgbToHex(S.chromaKey) : '#ffffff';
   $('fps').value = String(S.fps);
-  $('fmtBin').classList.toggle('active', S.fmt === 'bin');
   $('fmtJpg').classList.toggle('active', S.fmt === 'jpg');
-  $('fmtBin').setAttribute('aria-selected', String(S.fmt === 'bin'));
+  $('fmtBin').classList.toggle('active', S.fmt === 'bin');
   $('fmtJpg').setAttribute('aria-selected', String(S.fmt === 'jpg'));
+  $('fmtBin').setAttribute('aria-selected', String(S.fmt === 'bin'));
   $('oZoom').textContent = Number(S.zoom).toFixed(2);
   $('oPx').textContent = S.px;
   $('oPy').textContent = S.py;
@@ -1298,15 +1267,15 @@ function bindControls() {
         : type === 'int' ? parseInt(el.value, 10)
         : parseFloat(el.value);
       if (key === 'chromaOn' && S.chromaOn && !S.chromaKey) {
-        toast('Ключ не выбран: включи пипетку или задай цвет полем «Ключ».', 'warn');
+        toast('Сначала выберите цвет фона: кнопка «Ткнуть в фон на фото» или поле «Какой цвет убирать».', 'warn');
       }
       syncInputs();
       saveSettings();
       requestConvert();
     });
   }
-  $('fmtBin').onclick = () => { S.fmt = 'bin'; syncInputs(); saveSettings(); syncStats(); };
-  $('fmtJpg').onclick = () => { S.fmt = 'jpg'; syncInputs(); saveSettings(); syncStats(); toast('Формат кадра: JPG — прошивка декодирует его сама.', 'ok'); };
+  $('fmtJpg').onclick = () => { S.fmt = 'jpg'; syncInputs(); saveSettings(); syncStats(); };
+  $('fmtBin').onclick = () => { S.fmt = 'bin'; syncInputs(); saveSettings(); syncStats(); toast('Выбран родной формат кубика.', 'ok'); };
   $('chromaKey').addEventListener('input', (e) => {
     S.chromaKey = hexToRgb(e.target.value);
     S.chromaOn = true;
@@ -1321,9 +1290,9 @@ function bindControls() {
   $('outCv').addEventListener('pointermove', probeFromEvent);
   $('outCv').addEventListener('pointerdown', probeFromEvent);
   $('pickKeyBtn').onclick = () => {
-    if (!src && !animSrc) { toast('Сначала выбери кадр.', 'warn'); return; }
+    if (!src && !animSrc) { toast('Сначала выберите фото или GIF.', 'warn'); return; }
     setPickMode(!pickMode);
-    if (pickMode) toast('Пипетка включена: кликни по фону на левом превью.', 'ok');
+    if (pickMode) toast('Теперь кликните по фону на левом预览 «Оригинал».', 'ok');
   };
   $('srcCv').addEventListener('click', (e) => {
     if (!pickMode) return;
@@ -1337,7 +1306,7 @@ function bindControls() {
     syncInputs();
     saveSettings();
     convert();
-    toast('Ключ фона: ' + rgbToHex(S.chromaKey) + '. Крути допуск и мягкость в пульте.', 'ok');
+    toast('Цвет фона выбран: ' + rgbToHex(S.chromaKey) + '. Ползунками подстройте результат.', 'ok');
   });
   $('chromaClear').onclick = () => {
     S.chromaKey = null;
@@ -1346,18 +1315,18 @@ function bindControls() {
     syncInputs();
     saveSettings();
     convert();
-    toast('Хромакей сброшен.', 'ok');
+    toast('Фон возвращён.', 'ok');
   };
   $('playBtn').onclick = () => {
-    if (mode !== 'anim') { toast('Анимации нет: загрузи GIF.', 'warn'); return; }
+    if (mode !== 'anim') { toast('Анимации нет: откройте GIF или пример «анимация».', 'warn'); return; }
     playing = !playing;
-    $('playBtn').textContent = playing ? 'Пауза' : 'Играть';
+    $('playBtn').textContent = playing ? 'Пауза' : 'Продолжить';
     $('playBtn').classList.toggle('active', !playing);
   };
   $('stepBtn').onclick = () => {
-    if (mode !== 'anim') { toast('Анимации нет: загрузи GIF.', 'warn'); return; }
+    if (mode !== 'anim') { toast('Анимации нет: откройте GIF или пример «анимация».', 'warn'); return; }
     playing = false;
-    $('playBtn').textContent = 'Играть';
+    $('playBtn').textContent = 'Продолжить';
     $('playBtn').classList.add('active');
     blitFrame((frameIdx + 1) % frames.length);
     syncStats();
@@ -1365,7 +1334,7 @@ function bindControls() {
   $('scrub').addEventListener('input', (e) => {
     if (mode !== 'anim') return;
     playing = false;
-    $('playBtn').textContent = 'Играть';
+    $('playBtn').textContent = 'Продолжить';
     $('playBtn').classList.add('active');
     blitFrame(parseInt(e.target.value, 10));
     syncStats();
@@ -1376,7 +1345,7 @@ function bindControls() {
     syncInputs();
     saveSettings();
     convert();
-    toast('Пульт сброшен к значениям по умолчанию.', 'ok');
+    toast('Настройки сброшены.', 'ok');
   };
   $('randBtn').onclick = () => {
     const ri = (a, b) => Math.round(a + Math.random() * (b - a));
@@ -1396,16 +1365,16 @@ function bindControls() {
   };
 }
 
-/* ═══ 10. Загрузка файлов и тестовые кадры ═══ */
+/* ═══ 10. Открытие файлов и примеры ═══ */
 function loadFile(file) {
-  if (!file || !file.type.startsWith('image/')) { toast('Это не изображение.', 'err'); return; }
+  if (!file || !file.type.startsWith('image/')) { toast('Это не картинка и не GIF.', 'err'); return; }
   const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
 
   if (isGif) {
     file.arrayBuffer().then((buffer) => {
       try {
         const anim = decodeGif(buffer);
-        if (!anim.frames.length) throw new Error('нет кадров');
+        if (!anim.frames.length) throw new Error('в GIF нет кадров');
         animSrc = anim;
         mode = 'anim';
         src = null;
@@ -1414,14 +1383,14 @@ function loadFile(file) {
         playing = true;
         $('playBtn').textContent = 'Пауза';
         $('playBtn').classList.remove('active');
-        $('srcMeta').textContent = file.name + ' · GIF ' + anim.w + '×' + anim.h + ' · ' + anim.frames.length + ' кадров';
+        $('srcMeta').textContent = file.name + ' · анимация ' + anim.w + '×' + anim.h + ', ' + anim.frames.length + ' кадров';
         $('fname').value = (file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_]/g, '_') || 'anim') + '.rgb';
         drawSourcePreview();
-        markPattern(null);
+        markSample(null);
         convert();
-        toast('GIF разобран: ' + anim.frames.length + ' кадров → ' + frames.length + ' при ' + S.fps + ' fps.', 'ok');
+        toast('GIF открыт: ' + anim.frames.length + ' кадров, на кубике будет ' + frames.length + ' при ' + S.fps + ' к/с.', 'ok');
       } catch (err) {
-        toast('Не удалось разобрать GIF: ' + err.message, 'err');
+        toast('Не удалось открыть GIF: ' + err.message, 'err');
       }
     });
     return;
@@ -1436,49 +1405,49 @@ function loadFile(file) {
     frames = [];
     URL.revokeObjectURL(url);
     $('srcMeta').textContent = file.name + ' · ' + src.w + '×' + src.h;
-    $('fname').value = (file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_]/g, '_') || 'photo') + '.bin';
+    $('fname').value = (file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_]/g, '_') || 'photo') + '.jpg';
     drawSourcePreview();
-    markPattern(null);
+    markSample(null);
     convert();
-    toast('Кадр загружен: ' + file.name, 'ok');
+    toast('Фото открыто: ' + file.name, 'ok');
   };
   img.onerror = () => {
     URL.revokeObjectURL(url);
-    toast('Браузер не декодировал формат (HEIC?). Возьми JPEG/PNG/GIF.', 'err');
+    toast('Браузер не смог открыть этот формат. Возьмите JPG, PNG или GIF.', 'err');
   };
   img.src = url;
 }
 
-function markPattern(cv) {
-  for (const btn of $('patterns').children) btn.classList.toggle('active', btn._cv === cv);
+function markSample(cv) {
+  for (const btn of $('samples').children) btn.classList.toggle('active', btn._cv === cv);
 }
 
-function buildPatternButtons() {
-  for (const pattern of patterns) {
+function buildSampleButtons() {
+  for (const sample of samples) {
     const btn = document.createElement('button');
-    btn.title = pattern.name;
-    btn._cv = pattern.cv;
+    btn.title = sample.name;
+    btn._cv = sample.cv;
     const thumb = document.createElement('canvas');
     thumb.width = 40;
     thumb.height = 40;
-    thumb.getContext('2d').drawImage(pattern.cv, 0, 0, 40, 40);
+    thumb.getContext('2d').drawImage(sample.cv, 0, 0, 40, 40);
     btn.appendChild(thumb);
     btn.onclick = () => {
-      src = { img: pattern.cv, w: 480, h: 480, name: pattern.name };
+      src = { img: sample.cv, w: 480, h: 480, name: sample.name };
       mode = 'image';
       animSrc = null;
       frames = [];
-      $('srcMeta').textContent = 'тестовый кадр: ' + pattern.name;
-      $('fname').value = pattern.file;
+      $('srcMeta').textContent = sample.name;
+      $('fname').value = sample.file;
       drawSourcePreview();
-      markPattern(pattern.cv);
+      markSample(sample.cv);
       convert();
     };
-    $('patterns').appendChild(btn);
+    $('samples').appendChild(btn);
   }
 
   const pulseBtn = document.createElement('button');
-  pulseBtn.title = 'Пульс (GIF-демо)';
+  pulseBtn.title = 'Пример: анимация';
   pulseBtn._cv = null;
   const thumb = document.createElement('canvas');
   thumb.width = 40;
@@ -1502,14 +1471,14 @@ function buildPatternButtons() {
     playing = true;
     $('playBtn').textContent = 'Пауза';
     $('playBtn').classList.remove('active');
-    $('srcMeta').textContent = 'тестовая анимация: Пульс · 24 кадра';
+    $('srcMeta').textContent = 'Пример: анимация, 24 кадра';
     $('fname').value = 'pulse.rgb';
     drawSourcePreview();
-    markPattern(null);
+    markSample(null);
     convert();
-    toast('Демо-анимация загружена: 24 кадра, ' + S.fps + ' fps.', 'ok');
+    toast('Пример анимации открыт: 24 кадра.', 'ok');
   };
-  $('patterns').appendChild(pulseBtn);
+  $('samples').appendChild(pulseBtn);
 }
 
 function bindDropZone() {
@@ -1529,7 +1498,7 @@ function bindDropZone() {
   });
 }
 
-/* ═══ 11. Док доставки и менеджер карты ═══ */
+/* ═══ 11. Отправка и карта ═══ */
 function authHeader() {
   return 'Basic ' + btoa($('user').value + ':' + $('pass').value);
 }
@@ -1567,10 +1536,10 @@ function renderUploadLog() {
     const name = document.createElement('b');
     name.textContent = entry.name;
     const meta = document.createElement('span');
-    meta.textContent = fmt(entry.size) + ' Б · ' + entry.where + ' · ' + entry.time;
+    meta.textContent = fmt(entry.size) + ' байт · ' + entry.where + ' · ' + entry.time;
     const state = document.createElement('span');
     state.className = entry.ok ? 'ok' : 'err';
-    state.textContent = entry.ok ? 'доставлено' : 'ошибка';
+    state.textContent = entry.ok ? 'готово' : 'ошибка';
     li.append(name, meta, state);
     list.appendChild(li);
   }
@@ -1585,7 +1554,7 @@ function logUpload(name, size, ok, where) {
 function setTarget(next) {
   target = next;
   try { localStorage.setItem('hc-target', next); } catch (e) { /* ignore */ }
-  $('dock').dataset.target = next;
+  $('send').dataset.target = next;
   $('targetWifi').classList.toggle('active', next === 'wifi');
   $('targetSd').classList.toggle('active', next === 'sd');
   $('targetWifi').setAttribute('aria-selected', String(next === 'wifi'));
@@ -1593,13 +1562,13 @@ function setTarget(next) {
   if (next === 'sd') {
     if (sdRoot) refreshSd();
     else {
-      $('sdCard').hidden = true;
+      $('cardList').hidden = true;
       setLed('');
-      setDevState('папка SD не выбрана', '');
-      setUpStatus('Выбери корень карты (или любую папку) — структура создастся сама.', 'warn');
+      setDevState('Папка карты не выбрана', '');
+      setUpStatus('Выберите папку карты кнопкой слева — нужные подпапки создадутся сами.', 'warn');
     }
   } else {
-    $('sdCard').hidden = true;
+    $('cardList').hidden = true;
     connectDevice(true);
   }
   syncStats();
@@ -1608,8 +1577,8 @@ function setTarget(next) {
 function connectDevice(silent) {
   saveDevice();
   setLed('busy');
-  setDevState('подключаюсь…', '');
-  if (!silent) setUpStatus('Проверяю связь…', '');
+  setDevState('Проверяю связь…', '');
+  if (!silent) setUpStatus('Проверяю связь с кубиком…', '');
   setProgress(0);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
@@ -1617,29 +1586,23 @@ function connectDevice(silent) {
     headers: { Authorization: authHeader() },
     signal: controller.signal
   })
-    .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then((r) => { if (!r.ok) throw new Error('ответ ' + r.status); return r.json(); })
     .then((json) => {
       clearTimeout(timer);
       const files = Array.isArray(json) ? json : (json.files || []);
-      deviceOk = true;
       setLed('on');
-      setDevState('на связи · файлов на SD: ' + files.length, 'ok');
-      setUpStatus('Кубик отвечает. Можно отправлять.', 'ok');
+      setDevState('Кубик на связи · файлов на карте: ' + files.length, 'ok');
+      setUpStatus('Кубик отвечает. Можно отправлять по Wi-Fi.', 'ok');
       setProgress(1);
-      if (!silent) toast('Связь с устройством установлена.', 'ok');
+      if (!silent) toast('Связь с кубиком есть.', 'ok');
     })
     .catch((err) => {
       clearTimeout(timer);
-      deviceOk = false;
       setLed('');
-      const why = err && err.name === 'AbortError' ? 'таймаут' : (err && err.message ? err.message : 'нет ответа');
-      setDevState('не на связи · ' + why, 'err');
+      const why = err && err.name === 'AbortError' ? 'кубик не ответил вовремя' : (err && err.message ? err.message : 'нет ответа');
+      setDevState('Кубик не на связи · ' + why, 'err');
       setProgress(0);
-      if (!silent) {
-        setUpStatus('Кубик не отвечает (' + why + '). Веб-сервер появится на этапах 2.1–2.3; пока используй режим «Папка SD».', 'warn');
-      } else {
-        setUpStatus('Автоподключение не удалось (' + why + '). Режим «Папка SD» работает без кубика.', 'warn');
-      }
+      setUpStatus('Кубик пока не отвечает (' + why + '). Это нормально, пока он не собран и не прошит. Сейчас пользуйтесь режимом «На карту памяти».', 'warn');
     });
 }
 
@@ -1650,13 +1613,13 @@ async function ensureSdPermission() {
     if (perm !== 'granted' && typeof sdRoot.requestPermission === 'function') {
       perm = await sdRoot.requestPermission({ mode: 'readwrite' });
     }
-    if (perm !== 'granted') throw new Error('нет доступа на запись');
+    if (perm !== 'granted') throw new Error('браузер не дал доступ на запись');
   }
 }
 
 async function pickSdFolder() {
   if (typeof window.showDirectoryPicker !== 'function') {
-    toast('Браузер без File System Access. Открой страницу в Chrome/Edge или используй скачивание.', 'err');
+    toast('Этот браузер не умеет писать в папки. Откройте страницу в Chrome или Edge, либо просто скачайте файл и скопируйте его на карту вручную.', 'err');
     return;
   }
   try {
@@ -1664,11 +1627,11 @@ async function pickSdFolder() {
     sdName = sdRoot.name;
     for (const dir of SD_DIRS) await sdRoot.getDirectoryHandle(dir, { create: true });
     await refreshSd();
-    setUpStatus('Папка SD готова: ' + SD_DIRS.join('/ ') + '/ созданы.', 'ok');
-    toast('Папка SD выбрана: ' + sdName, 'ok');
+    setUpStatus('Папка выбрана. Нужные подпапки созданы. Можно отправлять.', 'ok');
+    toast('Папка карты выбрана: ' + sdName, 'ok');
   } catch (err) {
     if (err && err.name !== 'AbortError') {
-      setDevState('ошибка папки · ' + err.message, 'err');
+      setDevState('Не удалось открыть папку · ' + err.message, 'err');
       toast('Не удалось открыть папку: ' + err.message, 'err');
     }
   }
@@ -1682,7 +1645,7 @@ async function listSdDir(sub, exts) {
     if (!exts.some((x) => entry.name.toLowerCase().endsWith(x))) continue;
     const file = await entry.getFile();
     rows.push({ name: entry.name, size: file.size, handle: entry, file });
-    if (rows.length >= SD_LIST_LIMIT) break;
+    if (rows.length >= LIST_LIMIT) break;
   }
   rows.sort((a, b) => a.name.localeCompare(b.name));
   return rows;
@@ -1722,24 +1685,24 @@ async function loadBackToStage(row, sub) {
       animSrc = null;
       frames = [];
       URL.revokeObjectURL(url);
-      $('fname').value = row.name.replace(/\.(jpg|jpeg)$/i, '.bin');
-      $('srcMeta').textContent = 'с карты: image/' + row.name;
+      $('fname').value = row.name.replace(/\.(jpg|jpeg)$/i, '.jpg');
+      $('srcMeta').textContent = 'С карты: ' + row.name;
     } else if (sub === 'image') {
       const bytes = new Uint8Array(await row.file.arrayBuffer());
       let cv;
       if (looksLikeBinV8(bytes)) cv = binToCanvas(bytes);
       else if (bytes.length >= RAW_BYTES) cv = rawToCanvas(bytes, 0);
-      else throw new Error('неизвестный формат .bin');
+      else throw new Error('непонятный формат файла');
       src = { img: cv, w: W, h: H, name: row.name };
       mode = 'image';
       animSrc = null;
       frames = [];
       $('fname').value = row.name;
-      $('srcMeta').textContent = 'с карты: image/' + row.name;
+      $('srcMeta').textContent = 'С карты: ' + row.name;
     } else {
       const buf = new Uint8Array(await row.file.arrayBuffer());
       const count = Math.min(MAX_FRAMES, Math.floor(buf.length / RAW_BYTES));
-      if (count < 1) throw new Error('нет целых кадров');
+      if (count < 1) throw new Error('в файле нет целых кадров');
       const frameList = [];
       for (let k = 0; k < count; k++) {
         frameList.push({ cv: rawToCanvas(buf, k * RAW_BYTES), delay: Math.round(1000 / S.fps) });
@@ -1753,12 +1716,12 @@ async function loadBackToStage(row, sub) {
       $('playBtn').textContent = 'Пауза';
       $('playBtn').classList.remove('active');
       $('fname').value = row.name;
-      $('srcMeta').textContent = 'с карты: movie/' + row.name + ' · ' + count + ' кадров';
+      $('srcMeta').textContent = 'С карты: ' + row.name + ' · ' + count + ' кадров';
     }
     drawSourcePreview();
-    markPattern(null);
+    markSample(null);
     convert();
-    toast('В сцене: ' + sub + '/' + row.name, 'ok');
+    toast('Открыто с карты: ' + row.name, 'ok');
   } catch (err) {
     toast('Не открылся: ' + err.message, 'err');
   }
@@ -1767,7 +1730,7 @@ async function loadBackToStage(row, sub) {
 async function deleteSdRow(row, sub, btn) {
   if (!btn.classList.contains('confirm')) {
     btn.classList.add('confirm');
-    btn.textContent = 'точно?';
+    btn.textContent = 'Точно удалить?';
     setTimeout(() => {
       btn.classList.remove('confirm');
       btn.textContent = 'Удалить';
@@ -1777,14 +1740,14 @@ async function deleteSdRow(row, sub, btn) {
   try {
     const dir = await sdRoot.getDirectoryHandle(sub);
     await dir.removeEntry(row.name);
-    toast('Удалено: ' + sub + '/' + row.name, 'warn');
+    toast('Удалено с карты: ' + row.name, 'warn');
     await refreshSd();
   } catch (err) {
     toast('Не удалено: ' + err.message, 'err');
   }
 }
 
-function renderSdLists(images, movies) {
+function renderLists(images, movies) {
   const paint = (listId, emptyId, rows, sub) => {
     const list = $(listId);
     list.innerHTML = '';
@@ -1798,12 +1761,12 @@ function renderSdLists(images, movies) {
       title.textContent = row.name;
       const size = document.createElement('span');
       size.textContent = sub === 'movie'
-        ? fmt(row.size) + ' Б · ' + Math.floor(row.size / RAW_BYTES) + ' кадр'
-        : fmt(row.size) + ' Б';
+        ? fmt(row.size) + ' байт · ' + Math.floor(row.size / RAW_BYTES) + ' кадров'
+        : fmt(row.size) + ' байт';
       meta.append(title, size);
       const open = document.createElement('button');
       open.className = 'btn';
-      open.textContent = 'В сцену';
+      open.textContent = 'Открыть';
       open.onclick = () => loadBackToStage(row, sub);
       const del = document.createElement('button');
       del.className = 'btn danger';
@@ -1813,10 +1776,10 @@ function renderSdLists(images, movies) {
       list.appendChild(li);
     }
   };
-  paint('sdImageList', 'sdImageEmpty', images, 'image');
-  paint('sdMovieList', 'sdMovieEmpty', movies, 'movie');
-  $('sdCardMeta').textContent = sdName + ' · image: ' + images.length + ' · movie: ' + movies.length +
-    (images.length >= SD_LIST_LIMIT || movies.length >= SD_LIST_LIMIT ? ' · показаны первые ' + SD_LIST_LIMIT : '');
+  paint('imageList', 'imageEmpty', images, 'image');
+  paint('movieList', 'movieEmpty', movies, 'movie');
+  $('cardMeta').textContent = sdName + ' · картинок: ' + images.length + ' · анимаций: ' + movies.length +
+    (images.length >= LIST_LIMIT || movies.length >= LIST_LIMIT ? ' · показаны первые ' + LIST_LIMIT : '');
 }
 
 async function refreshSd() {
@@ -1826,15 +1789,15 @@ async function refreshSd() {
     const images = await listSdDir('image', ['.bin', '.jpg', '.jpeg']);
     const movies = await listSdDir('movie', ['.rgb']);
     setLed('on');
-    setDevState('SD: ' + sdName + ' · image ' + images.length + ' · movie ' + movies.length, 'ok');
+    setDevState('Карта: ' + sdName + ' · картинок ' + images.length + ' · анимаций ' + movies.length, 'ok');
     const info = $('sdInfo');
-    info.textContent = sdName + ' · image: ' + images.length + ' · movie: ' + movies.length + ' .rgb';
+    info.textContent = sdName + ' · картинок: ' + images.length + ' · анимаций: ' + movies.length;
     info.className = 'ok';
-    $('sdCard').hidden = false;
-    renderSdLists(images, movies);
+    $('cardList').hidden = false;
+    renderLists(images, movies);
   } catch (err) {
     setLed('');
-    setDevState('SD недоступна · ' + err.message, 'err');
+    setDevState('Карта недоступна · ' + err.message, 'err');
   }
 }
 
@@ -1844,7 +1807,7 @@ async function writeSd(blob, name) {
   const btn = $('sendBtn');
   btn.disabled = true;
   setLed('busy');
-  setUpStatus('Пишу ' + sub + '/' + name + '…', '');
+  setUpStatus('Записываю ' + name + ' на карту…', '');
   setProgress(0.3);
   try {
     await ensureSdPermission();
@@ -1855,20 +1818,20 @@ async function writeSd(blob, name) {
     await writable.close();
     setProgress(0.8);
     const stored = await handle.getFile();
-    if (stored.size !== size) throw new Error('размер после записи ' + stored.size + ' ≠ ' + size);
+    if (stored.size !== size) throw new Error('размер после записи не совпал');
     setProgress(1);
     setLed('on');
-    setDevState('SD: ' + sdName + ' · записан ' + sub + '/' + name, 'ok');
-    setUpStatus('Записано: ' + sub + '/' + name + ' · ' + fmt(size) + ' байт, проверено.', 'ok');
-    logUpload(name, size, true, 'SD');
-    toast('Файл на карте: ' + sub + '/' + name, 'ok');
+    setDevState('Карта: ' + sdName + ' · записан ' + name, 'ok');
+    setUpStatus('Готово: ' + name + ' записан на карту (' + fmt(size) + ' байт) и проверен.', 'ok');
+    logUpload(name, size, true, 'карта');
+    toast('Файл на карте: ' + name, 'ok');
     await refreshSd();
   } catch (err) {
     setProgress(0);
     setLed('');
-    setDevState('ошибка записи · ' + err.message, 'err');
+    setDevState('Ошибка записи · ' + err.message, 'err');
     setUpStatus('Не записано: ' + err.message, 'err');
-    logUpload(name, size, false, 'SD');
+    logUpload(name, size, false, 'карта');
     toast('Ошибка записи: ' + err.message, 'err');
   } finally {
     btn.disabled = false;
@@ -1880,7 +1843,7 @@ function sendWifi(blob, name) {
   saveDevice();
   const btn = $('sendBtn');
   btn.disabled = true;
-  setUpStatus('Отправляю ' + name + '…', '');
+  setUpStatus('Отправляю ' + name + ' по Wi-Fi…', '');
   setProgress(0);
   setLed('busy');
 
@@ -1898,63 +1861,61 @@ function sendWifi(blob, name) {
     let path = '';
     try { const json = JSON.parse(xhr.responseText); ok = !!json.ok; path = json.path || ''; } catch (e) { /* не JSON */ }
     if (xhr.status === 200 && ok) {
-      deviceOk = true;
       setLed('on');
-      setDevState('на связи · последний файл: ' + (path || name), 'ok');
-      setUpStatus('Загружено: ' + (path || name), 'ok');
+      setDevState('Кубик на связи · последний файл: ' + (path || name), 'ok');
+      setUpStatus('Готово: ' + (path || name) + ' на кубике.', 'ok');
       logUpload(name, size, true, 'Wi-Fi');
       toast('Файл на кубике: ' + (path || name), 'ok');
     } else if (xhr.status === 401) {
       setLed('');
-      setDevState('ошибка авторизации', 'err');
-      setUpStatus('401 — неверный логин/пароль.', 'err');
+      setDevState('Неверный логин или пароль', 'err');
+      setUpStatus('Кубик не пустил: проверьте логин и пароль.', 'err');
       logUpload(name, size, false, 'Wi-Fi');
     } else {
       setLed('');
-      setDevState('ошибка загрузки · HTTP ' + xhr.status, 'err');
-      setUpStatus('Ошибка загрузки: HTTP ' + xhr.status, 'err');
+      setDevState('Ошибка отправки · ' + xhr.status, 'err');
+      setUpStatus('Ошибка отправки: ' + xhr.status, 'err');
       logUpload(name, size, false, 'Wi-Fi');
     }
   };
   xhr.onerror = () => {
     btn.disabled = false;
     setProgress(0);
-    deviceOk = false;
     setLed('');
-    setDevState('не на связи', 'err');
-    setUpStatus('Устройство не отвечает (этапы 2.1–2.3 ещё не прошиты). Переключись на «Папку SD» или скачай файл.', 'warn');
+    setDevState('Кубик не на связи', 'err');
+    setUpStatus('Кубик не отвечает. Пока он не собран и не прошит, пользуйтесь режимом «На карту памяти» или скачайте файл.', 'warn');
     logUpload(name, size, false, 'Wi-Fi');
   };
   xhr.ontimeout = () => {
     btn.disabled = false;
     setProgress(0);
     setLed('');
-    setDevState('таймаут отправки', 'err');
-    setUpStatus('Таймаут отправки.', 'err');
+    setDevState('Кубик не ответил вовремя', 'err');
+    setUpStatus('Кубик не ответил вовремя.', 'err');
     logUpload(name, size, false, 'Wi-Fi');
   };
   xhr.send(blob);
 }
 
 async function sendCurrent() {
-  if (!currentBlob) { toast('Сначала выбери кадр.', 'err'); return; }
+  if (!currentBlob) { toast('Сначала выберите фото или GIF.', 'err'); return; }
   let blob;
   try {
     blob = await deliveryBlob();
   } catch (err) {
-    toast('Не закодировалось: ' + err.message, 'err');
+    toast('Не удалось подготовить файл: ' + err.message, 'err');
     return;
   }
   const name = fileName();
   if (target === 'sd') {
-    if (!sdRoot) { toast('Сначала выбери папку SD.', 'warn'); pickSdFolder(); return; }
+    if (!sdRoot) { toast('Сначала выберите папку карты.', 'warn'); pickSdFolder(); return; }
     writeSd(blob, name);
   } else {
     sendWifi(blob, name);
   }
 }
 
-function bindDevice() {
+function bindSend() {
   $('connectBtn').onclick = () => connectDevice(false);
   $('sendBtn').onclick = sendCurrent;
   $('targetWifi').onclick = () => setTarget('wifi');
@@ -1966,7 +1927,7 @@ function bindDevice() {
   }
 }
 
-/* ═══ 12. Экспорт ═══ */
+/* ═══ 12. Скачивание ═══ */
 function downloadBlob(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1976,30 +1937,32 @@ function downloadBlob(blob, name) {
 }
 
 async function downloadDelivery() {
-  if (!currentBlob) { toast('Сначала выбери кадр.', 'err'); return; }
+  if (!currentBlob) { toast('Сначала выберите фото или GIF.', 'err'); return; }
   try {
     const blob = await deliveryBlob();
     const name = fileName();
     downloadBlob(blob, name);
     toast('Скачан ' + name + ' · ' + fmt(blob.size) + ' байт', 'ok');
+    syncStats();
   } catch (err) {
-    toast('Не закодировалось: ' + err.message, 'err');
+    toast('Не удалось подготовить файл: ' + err.message, 'err');
   }
 }
 
 function downloadRgb() {
-  if (mode !== 'anim') { toast('Анимации нет: загрузи GIF или демо «Пульс».', 'warn'); return; }
+  if (mode !== 'anim') { toast('Анимации нет: откройте GIF или пример «анимация».', 'warn'); return; }
   downloadBlob(currentBlob, fileName('.rgb'));
-  toast('Скачан ' + fileName('.rgb') + ' · ' + fmt(currentBlob.size) + ' байт', 'ok');
+  toast('Скачана анимация ' + fileName('.rgb'), 'ok');
 }
 
 function downloadJpg() {
-  if (!currentRaw) { toast('Сначала выбери кадр.', 'err'); return; }
+  if (!currentRaw) { toast('Сначала выберите фото или GIF.', 'err'); return; }
   encodeJpeg().then((blob) => {
     const name = fileName('.jpg');
     downloadBlob(blob, name);
-    toast('Скачан ' + name + ' · прошивка декодирует его сама (TJpgDec).', 'ok');
-  }).catch((err) => toast('Не закодировалось: ' + err.message, 'err'));
+    toast('Скачан ' + name + ' — кубик поймёт его сам.', 'ok');
+    syncStats();
+  }).catch((err) => toast('Не удалось собрать JPG: ' + err.message, 'err'));
 }
 
 function bindExport() {
@@ -2011,27 +1974,27 @@ function bindExport() {
     a.href = $('outCv').toDataURL('image/png');
     a.download = fileName().replace(/\.(bin|rgb|jpg)$/, '') + '_preview.png';
     a.click();
-    toast('PNG превью сохранён.', 'ok');
+    toast('Картинка PNG сохранена.', 'ok');
   };
 }
 
-/* ═══ 13. Инициализация ═══ */
+/* ═══ 13. Старт ═══ */
 function init() {
   loadDevice();
   bindControls();
   bindDropZone();
-  buildPatternButtons();
-  bindDevice();
+  buildSampleButtons();
+  bindSend();
   bindExport();
 
-  src = { img: patterns[3].cv, w: 480, h: 480, name: patterns[3].name };
+  src = { img: samples[2].cv, w: 480, h: 480, name: samples[2].name };
   mode = 'image';
   S.chromaKey = [255, 255, 255];
   S.chromaOn = true;
-  $('srcMeta').textContent = 'тестовый кадр: ' + patterns[3].name + ' (хромакей включён)';
-  $('fname').value = 'cat.bin';
+  $('srcMeta').textContent = 'Сейчас показан пример: кот на белом фоне (фон уже убран)';
+  $('fname').value = 'cat.jpg';
   drawSourcePreview();
-  markPattern(patterns[3].cv);
+  markSample(samples[2].cv);
   syncInputs();
   convert();
   renderUploadLog();
