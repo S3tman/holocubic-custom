@@ -6,8 +6,8 @@
   ФОРМАТЫ СВЕРЕНЫ С ПРОШИВКОЙ И ЭТАЛОННЫМИ ФАЙЛАМИ SD_Card:
     image/*.bin  — LVGL v8 binary: заголовок 4 Б (cf=5 TRUE_COLOR_ALPHA, w<<10, h<<21),
                    далее на пиксель [RGB565 lo, RGB565 hi, alpha=0xFF]. 240x240 -> 172804 Б.
-                   Эталон butterfly_1.bin начинается с 05 C0 03 1E и имеет период 3 Б.
-    image/*.jpg  — прямой путь TJpgDec (setSwapBytes(true) в picture_init) — гарантированный fallback.
+    image/*.jpg  — прямой путь TJpgDec (setSwapBytes(true) в picture_init) — гарантированный fallback,
+                   теперь полноценный режим доставки на карту и по Wi-Fi.
     movie/*.rgb  — покадровый raw RGB565 LITTLE-endian без заголовка (RgbPlayDecoder, DMA, swap=false).
   GIF разбирается в браузере: LZW, disposal, прозрачность, задержки -> ресэмпл под фиксированный FPS.
   Док: Wi-Fi (этапы 2.x) или прямая запись в папку SD (работает уже сейчас) + менеджер карты.
@@ -107,6 +107,8 @@ body::after {
 .seg { display: flex; gap: 4px; background: var(--surface2); border: 1px solid var(--line); border-radius: 999px; padding: 3px; margin-right: auto; }
 .seg button { font: inherit; font-size: 12px; font-weight: 600; color: var(--muted); background: transparent; border: none; border-radius: 999px; padding: 6px 14px; cursor: pointer; transition: color .15s, background .15s; }
 .seg button.active { color: #061018; background: var(--spectral); }
+.seg.small { margin: 0 0 8px; }
+.seg.small button { padding: 5px 12px; font-size: 11px; }
 .led { width: 12px; height: 12px; border-radius: 50%; background: var(--red); flex: 0 0 auto; }
 .led.on { background: var(--green); animation: led 1.6s ease-out infinite; }
 .led.busy { background: var(--amber); }
@@ -216,6 +218,7 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
 .btn-row .btn { flex: 1; }
 .fmt-note { font-size: 11px; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 8px; margin: 0 0 10px; }
 .fmt-note b { color: var(--cyan); }
+#fmtHint { font-size: 11px; color: var(--muted); margin: 0 0 10px; min-height: 15px; }
 .tag { font-size: 10px; color: var(--amber); border: 1px solid var(--amber); border-radius: 999px; padding: 2px 8px; vertical-align: middle; letter-spacing: .1em; }
 
 /* ── Тосты ── */
@@ -263,7 +266,7 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
   </div>
   <div class="chips">
     <span class="chip ok" id="chipBytes">—</span>
-    <span class="chip cy" id="chipFmt">BIN v8α · RGB LE</span>
+    <span class="chip cy" id="chipFmt">BIN v8α</span>
     <span class="chip mag" id="chipChroma" hidden>CHROMA</span>
     <span class="chip cy" id="chipAnim" hidden>ANIM</span>
     <span class="chip">240×240</span>
@@ -355,7 +358,7 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
       </div>
     </div>
     <div class="stats">
-      <div><b id="stBytes">172 804</b><span>байт .bin</span></div>
+      <div><b id="stBytes">172 804</b><span id="stBytesLabel">байт .bin</span></div>
       <div><b id="stColors">—</b><span>цветов</span></div>
       <div><b id="stMs">—</b><span>мс</span></div>
       <div><b id="stName">cat.bin</b><span>имя файла</span></div>
@@ -428,11 +431,16 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 6px; min-height: 
     </div>
     <label class="ctl out"><span>Кадр <output id="oFrame">—</output></span><input type="range" id="scrub" min="0" max="0" step="1" value="0"></label>
 
-    <h3>Вывод</h3>
+    <h3>Формат кадра</h3>
+    <div class="seg small" role="tablist" aria-label="Формат кадра">
+      <button id="fmtBin" class="active" role="tab" aria-selected="true">BIN v8α</button>
+      <button id="fmtJpg" role="tab" aria-selected="false">JPG</button>
+    </div>
+    <div id="fmtHint">BIN: LVGL v8 α-бинарник, как эталонные файлы карты.</div>
     <div class="fmt-note">
-      <b>.bin</b> = LVGL v8 α-бинарник (заголовок 4 Б + RGB565 LE + FF).<br>
+      <b>.bin</b> = заголовок 4 Б (05 C0 03 1E) + RGB565 LE + FF.<br>
       <b>.rgb</b> = кадры RGB565 LE подряд, без заголовка.<br>
-      <b>.jpg</b> = запасной путь: прошивка декодирует TJpgDec сама.
+      <b>.jpg</b> = прошивка декодирует сама (TJpgDec) — гарантированный путь.
     </div>
     <label class="ctl out"><span>Фон (для contain)</span><input type="color" id="bg" value="#000000"></label>
     <label class="ctl out"><span>Зум зонда</span>
@@ -460,9 +468,9 @@ const $ = (id) => document.getElementById(id);
 const W = 240;
 const H = 240;
 const PX = W * H;
-const RAW_BYTES = PX * 2;          // .rgb кадр: RGB565 LE
-const BIN_HEADER = 4;              // LVGL v8 header
-const BIN_BYTES = BIN_HEADER + PX * 3;  // .bin: header + (lo,hi,alpha)
+const RAW_BYTES = PX * 2;
+const BIN_HEADER = 4;
+const BIN_BYTES = BIN_HEADER + PX * 3;
 const LV_CF_TRUE_COLOR_ALPHA = 5;
 const LV_HEADER = (LV_CF_TRUE_COLOR_ALPHA | (W << 10) | (H << 21)) >>> 0;
 const MAX_FRAMES = 240;
@@ -474,12 +482,13 @@ const DEFAULTS = {
   bri: 0, con: 0, sat: 0, dither: 'none',
   bg: '#000000', grid: true, pzoom: 8,
   chromaOn: false, chromaKey: null, chromaTol: 36, chromaFeather: 18, chromaReplace: '#000000',
-  fps: 20
+  fps: 20, fmt: 'bin'
 };
 
 let S = Object.assign({}, DEFAULTS);
 try { Object.assign(S, JSON.parse(localStorage.getItem('hc-conv') || '{}')); } catch (e) { /* приватный режим */ }
-delete S.endian; // формат теперь фиксирован прошивкой, переключатель удалён
+delete S.endian;
+if (S.fmt !== 'jpg') S.fmt = 'bin';
 
 let src = null;
 let animSrc = null;
@@ -489,8 +498,8 @@ let frameIdx = 0;
 let playing = true;
 let playAcc = 0;
 let playLast = 0;
-let currentBlob = null;      // контейнер для доставки (.bin или .rgb)
-let currentRaw = null;       // RGB565 LE текущего кадра (для зонда)
+let currentBlob = null;
+let currentRaw = null;
 let lastColors = 0;
 let lastMs = 0;
 let probePos = { x: 120, y: 120 };
@@ -544,11 +553,16 @@ function loadDevice() {
   } catch (e) { /* ignore */ }
 }
 
+function deliveryExt() {
+  if (mode === 'anim') return '.rgb';
+  return S.fmt === 'jpg' ? '.jpg' : '.bin';
+}
+
 function fileName(ext) {
   let base = $('fname').value.trim().replace(/[^a-zA-Z0-9_.]/g, '_') || 'photo_01';
   base = base.replace(/\.(bin|rgb|jpg|jpeg|png)$/, '');
   if (/^[0-9]/.test(base)) base = 'img_' + base;
-  return base + (ext || (mode === 'anim' ? '.rgb' : '.bin'));
+  return base + (ext || deliveryExt());
 }
 
 function toast(msg, kind, actionLabel, actionFn) {
@@ -587,6 +601,17 @@ function buildRgbLE(rawFrames) {
   const out = new Uint8Array(rawFrames.length * RAW_BYTES);
   rawFrames.forEach((fr, k) => out.set(fr, k * RAW_BYTES));
   return out;
+}
+
+function encodeJpeg() {
+  return new Promise((resolve, reject) => {
+    $('outCv').toBlob((b) => (b ? resolve(b) : reject(new Error('JPEG не собрался'))), 'image/jpeg', 0.92);
+  });
+}
+
+function deliveryBlob() {
+  if (mode === 'anim' || S.fmt === 'bin') return Promise.resolve(currentBlob);
+  return encodeJpeg();
 }
 
 function rawToCanvas(rawLE, offset) {
@@ -1122,29 +1147,29 @@ function drawSourcePreview() {
   srcCtx.drawImage(image, (W - sw * scale) / 2, (H - sh * scale) / 2, sw * scale, sh * scale);
 }
 
-function deliverySize() {
-  return mode === 'anim' ? frames.length * RAW_BYTES : BIN_BYTES;
-}
-
 function syncStats() {
-  const total = deliverySize();
-  $('stBytes').textContent = fmt(total);
+  const isAnim = mode === 'anim';
+  const total = isAnim ? frames.length * RAW_BYTES : BIN_BYTES;
+  $('stBytes').textContent = isAnim ? fmt(total) : (S.fmt === 'jpg' ? 'JPEG' : fmt(total));
+  $('stBytesLabel').textContent = isAnim ? 'байт .rgb' : (S.fmt === 'jpg' ? 'байт .jpg после кодирования' : 'байт .bin');
   $('stColors').textContent = fmt(lastColors);
   $('stMs').textContent = lastMs.toFixed(1);
   $('stName').textContent = fileName();
   $('sendName').textContent = fileName();
   $('sendVerb').textContent = target === 'sd' ? 'Записать в SD: ' : 'Отправить на кубик: ';
   const chip = $('chipBytes');
-  chip.textContent = fmt(total) + ' B · ' + (mode === 'anim' ? 'RGB LE' : 'BIN v8α');
+  chip.textContent = isAnim ? fmt(total) + ' B · RGB LE' : (S.fmt === 'jpg' ? 'JPG · TJpgDec' : fmt(total) + ' B · BIN v8α');
   chip.className = 'chip ok';
+  $('chipFmt').textContent = isAnim ? 'RGB LE' : (S.fmt === 'jpg' ? 'JPG' : 'BIN v8α');
   $('chipChroma').hidden = !(S.chromaOn && S.chromaKey);
   const animChip = $('chipAnim');
-  animChip.hidden = mode !== 'anim';
-  if (mode === 'anim') animChip.textContent = frames.length + ' кадр · ' + S.fps + ' fps';
-  $('dlBtn').textContent = 'Скачать .bin (' + fmt(BIN_BYTES) + ' Б)';
-  $('dlAnimBtn').textContent = mode === 'anim'
-    ? 'Скачать .rgb (' + fmt(frames.length * RAW_BYTES) + ' Б)'
-    : 'Скачать .rgb';
+  animChip.hidden = !isAnim;
+  if (isAnim) animChip.textContent = frames.length + ' кадр · ' + S.fps + ' fps';
+  $('dlBtn').textContent = isAnim ? 'Скачать .rgb' : (S.fmt === 'jpg' ? 'Скачать .jpg' : 'Скачать .bin (' + fmt(BIN_BYTES) + ' Б)');
+  $('dlAnimBtn').textContent = isAnim ? 'Скачать .rgb (' + fmt(frames.length * RAW_BYTES) + ' Б)' : 'Скачать .rgb';
+  $('fmtHint').textContent = S.fmt === 'jpg'
+    ? 'JPG: прошивка декодирует сама (TJpgDec) — гарантированный путь.'
+    : 'BIN: LVGL v8 α-бинарник, как эталонные файлы карты.';
 }
 
 function convert() {
@@ -1239,6 +1264,10 @@ function syncInputs() {
   $('chromaReplace').value = S.chromaReplace;
   $('chromaKey').value = S.chromaKey ? rgbToHex(S.chromaKey) : '#ffffff';
   $('fps').value = String(S.fps);
+  $('fmtBin').classList.toggle('active', S.fmt === 'bin');
+  $('fmtJpg').classList.toggle('active', S.fmt === 'jpg');
+  $('fmtBin').setAttribute('aria-selected', String(S.fmt === 'bin'));
+  $('fmtJpg').setAttribute('aria-selected', String(S.fmt === 'jpg'));
   $('oZoom').textContent = Number(S.zoom).toFixed(2);
   $('oPx').textContent = S.px;
   $('oPy').textContent = S.py;
@@ -1276,6 +1305,8 @@ function bindControls() {
       requestConvert();
     });
   }
+  $('fmtBin').onclick = () => { S.fmt = 'bin'; syncInputs(); saveSettings(); syncStats(); };
+  $('fmtJpg').onclick = () => { S.fmt = 'jpg'; syncInputs(); saveSettings(); syncStats(); toast('Формат кадра: JPG — прошивка декодирует его сама.', 'ok'); };
   $('chromaKey').addEventListener('input', (e) => {
     S.chromaKey = hexToRgb(e.target.value);
     S.chromaOn = true;
@@ -1807,9 +1838,8 @@ async function refreshSd() {
   }
 }
 
-async function writeSd() {
-  const name = fileName();
-  const size = currentBlob.size;
+async function writeSd(blob, name) {
+  const size = blob.size;
   const sub = mode === 'anim' ? 'movie' : 'image';
   const btn = $('sendBtn');
   btn.disabled = true;
@@ -1821,7 +1851,7 @@ async function writeSd() {
     const dir = await sdRoot.getDirectoryHandle(sub, { create: true });
     const handle = await dir.getFileHandle(name, { create: true });
     const writable = await handle.createWritable();
-    await writable.write(currentBlob);
+    await writable.write(blob);
     await writable.close();
     setProgress(0.8);
     const stored = await handle.getFile();
@@ -1845,9 +1875,8 @@ async function writeSd() {
   }
 }
 
-function sendWifi() {
-  const name = fileName();
-  const size = currentBlob.size;
+function sendWifi(blob, name) {
+  const size = blob.size;
   saveDevice();
   const btn = $('sendBtn');
   btn.disabled = true;
@@ -1904,16 +1933,24 @@ function sendWifi() {
     setUpStatus('Таймаут отправки.', 'err');
     logUpload(name, size, false, 'Wi-Fi');
   };
-  xhr.send(currentBlob);
+  xhr.send(blob);
 }
 
-function sendCurrent() {
+async function sendCurrent() {
   if (!currentBlob) { toast('Сначала выбери кадр.', 'err'); return; }
+  let blob;
+  try {
+    blob = await deliveryBlob();
+  } catch (err) {
+    toast('Не закодировалось: ' + err.message, 'err');
+    return;
+  }
+  const name = fileName();
   if (target === 'sd') {
     if (!sdRoot) { toast('Сначала выбери папку SD.', 'warn'); pickSdFolder(); return; }
-    writeSd();
+    writeSd(blob, name);
   } else {
-    sendWifi();
+    sendWifi(blob, name);
   }
 }
 
@@ -1938,27 +1975,36 @@ function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 500);
 }
 
-function downloadCurrent(ext) {
+async function downloadDelivery() {
   if (!currentBlob) { toast('Сначала выбери кадр.', 'err'); return; }
-  if (ext === '.rgb' && mode !== 'anim') { toast('Анимации нет: загрузи GIF или демо «Пульс».', 'warn'); return; }
-  const name = fileName(ext);
-  downloadBlob(currentBlob, name);
-  toast('Скачан ' + name + ' · ' + fmt(currentBlob.size) + ' байт', 'ok');
+  try {
+    const blob = await deliveryBlob();
+    const name = fileName();
+    downloadBlob(blob, name);
+    toast('Скачан ' + name + ' · ' + fmt(blob.size) + ' байт', 'ok');
+  } catch (err) {
+    toast('Не закодировалось: ' + err.message, 'err');
+  }
+}
+
+function downloadRgb() {
+  if (mode !== 'anim') { toast('Анимации нет: загрузи GIF или демо «Пульс».', 'warn'); return; }
+  downloadBlob(currentBlob, fileName('.rgb'));
+  toast('Скачан ' + fileName('.rgb') + ' · ' + fmt(currentBlob.size) + ' байт', 'ok');
 }
 
 function downloadJpg() {
   if (!currentRaw) { toast('Сначала выбери кадр.', 'err'); return; }
-  $('outCv').toBlob((blob) => {
-    if (!blob) { toast('Браузер не смог собрать JPEG.', 'err'); return; }
+  encodeJpeg().then((blob) => {
     const name = fileName('.jpg');
     downloadBlob(blob, name);
     toast('Скачан ' + name + ' · прошивка декодирует его сама (TJpgDec).', 'ok');
-  }, 'image/jpeg', 0.92);
+  }).catch((err) => toast('Не закодировалось: ' + err.message, 'err'));
 }
 
 function bindExport() {
-  $('dlBtn').onclick = () => downloadCurrent('.bin');
-  $('dlAnimBtn').onclick = () => downloadCurrent('.rgb');
+  $('dlBtn').onclick = downloadDelivery;
+  $('dlAnimBtn').onclick = downloadRgb;
   $('dlJpgBtn').onclick = downloadJpg;
   $('pngBtn').onclick = () => {
     const a = document.createElement('a');
